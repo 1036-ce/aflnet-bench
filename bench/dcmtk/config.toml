@@ -1,0 +1,31 @@
+[bench]
+desc = "AFLNet multi-instance dcmtk DICOM experiment"
+instances = 3
+afl_fuzz_args = ["-i","{input_dir}","-N","tcp://127.0.0.1/5158","-P","DICOM","-D","100000","-t","2000","-m","none", "-E", "-K"]
+target = "/opt/dcmtk-builds/fuzz/source/build/bin/dcmqrscp"
+target_args = ["--single-process","--config","/opt/aflnet-state/dcmqrscp.cfg"]
+workdir = "{run_dir}"
+startup_timeout_seconds = 120
+shutdown_timeout_seconds = 20
+stalled_timeout_seconds = 20
+
+[bench.env]
+AFL_NO_UI = "1"
+AFL_SKIP_CPUFREQ = "1"
+AFL_NO_AFFINITY = "1"
+AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES = "1"
+AFLNET_BENCH_TARGET = "dcmtk"
+DCMDICTPATH = "/opt/aflnet-state/dicom.dic"
+
+[bench.coverage]
+desc = "Replay every unique structured queue sequence against the matching gcov build"
+target = "/opt/dcmtk-builds/coverage/source/build/bin/dcmqrscp"
+target_args = ["--single-process","--config","/opt/aflnet-state/dcmqrscp.cfg"]
+replayer = "/opt/aflnet/aflnet-replay"
+replay_args = ["DICOM", "5158", "1", "1000"]
+per_sample_timeout_seconds = 3
+sample_every = 5
+source_root = "/opt/dcmtk-builds/coverage/source"
+
+[rebuild]
+desc = "Build current AFLNet and checksum-locked local dcmtk sources"

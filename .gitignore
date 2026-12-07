@@ -21,3 +21,8 @@ afl-llvm-pass.so
 afl-llvm-rt-32.o
 afl-llvm-rt-64.o
 afl-llvm-rt.o
+
+# Benchmark outputs and Python caches
+target/
+__pycache__/
+*.pyc

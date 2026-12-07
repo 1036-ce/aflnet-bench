@@ -1,0 +1,22 @@
+[
+  {
+    "name": "source",
+    "upstream": "https://github.com/vegard/openssh-portable.git",
+    "revision": "7cfea58cb313a27b90aa4563cf65904bdf2fc5f3",
+    "sha256": "a860a6055585827dc7905f19dfac26bae0eab8b8c4c34ecf34573d34b7f52e70",
+    "bytes": 1241065,
+    "license_files": [
+      "LICENCE"
+    ]
+  },
+  {
+    "name": "openssl-1.0.2",
+    "upstream": "https://github.com/openssl/openssl.git",
+    "revision": "12ad22dd16ffe47f8cde3cddb84a160e8cdb3e30",
+    "sha256": "5f8817fdbf0716fcda9c9be01e8a6a1ea955f5d644d9345d7fd92a413f04c1f4",
+    "bytes": 5381842,
+    "license_files": [
+      "LICENSE"
+    ]
+  }
+]

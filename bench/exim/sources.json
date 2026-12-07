@@ -1,0 +1,14 @@
+[
+  {
+    "name": "source",
+    "upstream": "https://github.com/Exim/exim.git",
+    "revision": "38903fb5b864ee99904d035337c66891604d9678",
+    "release_version": "4.89",
+    "sha256": "bd62a0adb87578f94c3e89275eeba386f3beb945f91f177946dbfae9d2f951fe",
+    "bytes": 3891658,
+    "license_files": [
+      "src/LICENCE",
+      "src/LICENSE.opendmarc"
+    ]
+  }
+]

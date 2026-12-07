@@ -1,0 +1,12 @@
+[
+  {
+    "name": "source",
+    "upstream": "https://github.com/hfiref0x/LightFTP.git",
+    "revision": "5980ea1a0ee0e5c3015275f93445626f8c25c83a",
+    "sha256": "dd061a5904a5628538969aa02c9b724fb3a8a25b378e81c96e0e439256185417",
+    "bytes": 39161,
+    "license_files": [
+      "LICENSE.md"
+    ]
+  }
+]

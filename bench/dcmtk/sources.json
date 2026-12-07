@@ -1,0 +1,13 @@
+[
+  {
+    "name": "source",
+    "upstream": "https://github.com/DCMTK/dcmtk.git",
+    "revision": "7f8564cf11e5531689dd329523fb16023aeda3ed",
+    "sha256": "18fc1d34df596d8d7d95909713a175a1fbda90d8815fbeccf33a352f654d91e3",
+    "bytes": 6457237,
+    "license_files": [
+      "dcmjpls/docs/License.txt",
+      "oflog/docs/LICENSE"
+    ]
+  }
+]

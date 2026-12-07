@@ -1,0 +1,29 @@
+[bench]
+desc = "AFLNet multi-instance Live555 RTSP experiment"
+instances = 3
+afl_fuzz_args = ["-i", "{input_dir}", "-N", "tcp://127.0.0.1/8554", "-P", "RTSP", "-D", "10000", "-t", "1000", "-m", "none", "-x", "/opt/aflnet/bench/live555/dictionary/rtsp.dict", "-q", "3", "-s", "3", "-E", "-K", "-R"]
+target = "/opt/live555-builds/fuzz/source/testProgs/testOnDemandRTSPServer"
+target_args = ["8554"]
+workdir = "{run_dir}"
+startup_timeout_seconds = 45
+shutdown_timeout_seconds = 20
+stalled_timeout_seconds = 20
+
+[bench.env]
+AFL_NO_UI = "1"
+AFL_SKIP_CPUFREQ = "1"
+AFL_NO_AFFINITY = "1"
+AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES = "1"
+
+[bench.coverage]
+desc = "Replay deduplicated structured sequences against the matching gcov build"
+target = "/opt/live555-builds/coverage/source/testProgs/testOnDemandRTSPServer"
+target_args = ["8554"]
+replayer = "/opt/aflnet/aflnet-replay"
+replay_args = ["RTSP", "8554", "1", "1000"]
+per_sample_timeout_seconds = 3
+sample_every = 5
+source_root = "/opt/live555-builds/coverage/source"
+
+[rebuild]
+desc = "Build current local AFLNet and pinned Live555 sources into one image"

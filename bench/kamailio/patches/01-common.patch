@@ -1,0 +1,13 @@
+diff --git a/src/main.c b/src/main.c
+--- a/src/main.c
++++ b/src/main.c
+@@ -691,6 +691,9 @@
+ 
+ static void shutdown_children(int sig, int show_status)
+ {
++	extern void aflnet_bench_stop_callee(void);
++	aflnet_bench_stop_callee();
++
+ 	sr_corecb_void_exec(app_shutdown);
+ 
+ 	kill_all_children(sig);

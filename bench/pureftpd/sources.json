@@ -1,0 +1,12 @@
+[
+  {
+    "name": "source",
+    "upstream": "https://github.com/jedisct1/pure-ftpd.git",
+    "revision": "c21b45fc752039bceed8c8d4a1b8b9818a2fde20",
+    "sha256": "e4803810876ad0a4f91fed86159dff04816aaaaf22fe26640c26d09e39c3fa0b",
+    "bytes": 418848,
+    "license_files": [
+      "COPYING"
+    ]
+  }
+]

@@ -1,0 +1,31 @@
+[bench]
+desc = "AFLNet multi-instance forked-daapd HTTP experiment"
+instances = 3
+afl_fuzz_args = ["-i","{input_dir}","-N","tcp://127.0.0.1/3689","-P","HTTP","-D","1000000","-t","5000+","-m","none", "-q", "3", "-s", "3", "-E", "-K"]
+target = "/opt/forked-daapd-builds/fuzz/source/src/forked-daapd"
+target_args = ["-d","0","-c","/opt/aflnet-state/forked-daapd.conf","-P","/opt/aflnet-state/forked-daapd.pid","-w","/opt/forked-daapd-builds/fuzz/source/htdocs","-f"]
+workdir = "{run_dir}"
+startup_timeout_seconds = 180
+shutdown_timeout_seconds = 20
+stalled_timeout_seconds = 20
+
+[bench.env]
+AFL_NO_UI = "1"
+AFL_SKIP_CPUFREQ = "1"
+AFL_NO_AFFINITY = "1"
+AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES = "1"
+AFLNET_BENCH_TARGET = "forked-daapd"
+LD_LIBRARY_PATH = "/opt/forked-daapd-builds/fuzz/ffmpeg-install/lib"
+
+[bench.coverage]
+desc = "Replay every unique structured queue sequence against the matching gcov build"
+target = "/opt/forked-daapd-builds/coverage/source/src/forked-daapd"
+target_args = ["-d","0","-c","/opt/aflnet-state/forked-daapd.conf","-P","/opt/aflnet-state/forked-daapd.pid","-w","/opt/forked-daapd-builds/coverage/source/htdocs","-f"]
+replayer = "/opt/aflnet/aflnet-replay"
+replay_args = ["HTTP", "3689", "100", "10000"]
+per_sample_timeout_seconds = 10
+sample_every = 5
+source_root = "/opt/forked-daapd-builds/coverage/source"
+
+[rebuild]
+desc = "Build current AFLNet and checksum-locked local forked-daapd sources"

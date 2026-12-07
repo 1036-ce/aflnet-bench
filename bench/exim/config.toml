@@ -1,0 +1,30 @@
+[bench]
+desc = "AFLNet multi-instance exim SMTP experiment"
+instances = 3
+afl_fuzz_args = ["-i","{input_dir}","-N","tcp://127.0.0.1/25","-P","SMTP","-D","100000","-t","2000","-m","none","-x","/opt/aflnet/bench/exim/dictionary/smtp.dict", "-q", "3", "-s", "3", "-E", "-K"]
+target = "/opt/exim-builds/fuzz/source/src/build-Linux-x86_64/exim"
+target_args = ["-bdf","-d","-C","/opt/aflnet-state/exim.conf","-oX","25","-oP","/opt/aflnet-state/exim.pid"]
+workdir = "{run_dir}"
+startup_timeout_seconds = 120
+shutdown_timeout_seconds = 20
+stalled_timeout_seconds = 20
+
+[bench.env]
+AFL_NO_UI = "1"
+AFL_SKIP_CPUFREQ = "1"
+AFL_NO_AFFINITY = "1"
+AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES = "1"
+AFLNET_BENCH_TARGET = "exim"
+
+[bench.coverage]
+desc = "Replay every unique structured queue sequence against the matching gcov build"
+target = "/opt/exim-builds/coverage/source/src/build-Linux-x86_64/exim"
+target_args = ["-bdf","-d","-C","/opt/aflnet-state/exim.conf","-oX","25","-oP","/opt/aflnet-state/exim.pid"]
+replayer = "/opt/aflnet/aflnet-replay"
+replay_args = ["SMTP", "25", "100", "1000"]
+per_sample_timeout_seconds = 0
+sample_every = 5
+source_root = "/opt/exim-builds/coverage/source"
+
+[rebuild]
+desc = "Build current AFLNet and checksum-locked local exim sources"

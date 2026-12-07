@@ -1,0 +1,30 @@
+[bench]
+desc = "AFLNet multi-instance openssl TLS experiment"
+instances = 3
+afl_fuzz_args = ["-i","{input_dir}","-N","tcp://127.0.0.1/4433","-P","TLS","-D","10000","-W","100","-t","5000","-m","none","-x","/opt/aflnet/bench/openssl/dictionary/tls.dict", "-q", "3", "-s", "3", "-E", "-K", "-R"]
+target = "/opt/openssl-builds/fuzz/source/apps/openssl"
+target_args = ["s_server","-key","/opt/aflnet-state/key.pem","-cert","/opt/aflnet-state/cert.pem","-accept","4433","-4","-naccept","1","-no_anti_replay"]
+workdir = "{run_dir}"
+startup_timeout_seconds = 120
+shutdown_timeout_seconds = 20
+stalled_timeout_seconds = 20
+
+[bench.env]
+AFL_NO_UI = "1"
+AFL_SKIP_CPUFREQ = "1"
+AFL_NO_AFFINITY = "1"
+AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES = "1"
+AFLNET_BENCH_TARGET = "openssl"
+
+[bench.coverage]
+desc = "Replay every unique structured queue sequence against the matching gcov build"
+target = "/opt/openssl-builds/coverage/source/apps/openssl"
+target_args = ["s_server","-key","/opt/aflnet-state/key.pem","-cert","/opt/aflnet-state/cert.pem","-accept","4433","-4","-naccept","1","-no_anti_replay"]
+replayer = "/opt/aflnet/aflnet-replay"
+replay_args = ["TLS", "4433", "100", "1000"]
+per_sample_timeout_seconds = 3
+sample_every = 5
+source_root = "/opt/openssl-builds/coverage/source"
+
+[rebuild]
+desc = "Build current AFLNet and checksum-locked local openssl sources"

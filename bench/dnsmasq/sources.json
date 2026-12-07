@@ -1,0 +1,13 @@
+[
+  {
+    "name": "source",
+    "upstream": "https://thekelleys.org.uk/git/dnsmasq.git",
+    "revision": "b8f16556d36924cd8dc7663cb4129d7b1f3fc2be",
+    "sha256": "29034892a73cbc8ecaf9ff8f2fff878b2c70d3fc0a3bcc358785d0b92d30e3f5",
+    "bytes": 694615,
+    "license_files": [
+      "COPYING",
+      "COPYING-v3"
+    ]
+  }
+]

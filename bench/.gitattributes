@@ -1,0 +1,7 @@
+# Preserve pinned upstream bytes and exact protocol/patch whitespace.
+live555/src/** -text -whitespace
+*/src/*.tar.gz binary
+*/corpus/** binary -whitespace
+*/assets/** -text -whitespace
+*/dictionary/** -text -whitespace
+*/patches/*.patch -text -whitespace

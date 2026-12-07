@@ -1,0 +1,53 @@
+--- a/testProgs/testOnDemandRTSPServer.cpp
++++ b/testProgs/testOnDemandRTSPServer.cpp
+@@ -20,6 +20,9 @@
+ 
+ #include "liveMedia.hh"
+ #include "BasicUsageEnvironment.hh"
++#include <signal.h>
++#include <stdio.h>
++#include <stdlib.h>
+ 
+ UsageEnvironment* env;
+ 
+@@ -38,6 +41,18 @@
+ 
+ static char newDemuxWatchVariable;
+ 
++// A signal only requests shutdown; exit() runs in the scheduler so gcov can flush.
++static volatile sig_atomic_t coverageStopRequested = 0;
++
++static void requestCoverageStop(int) {
++  coverageStopRequested = 1;
++}
++
++static void pollCoverageStop(void*) {
++  if (coverageStopRequested) exit(0);
++  env->taskScheduler().scheduleDelayedTask(10000, pollCoverageStop, NULL);
++}
++
+ static MatroskaFileServerDemux* matroskaDemux;
+ static void onMatroskaDemuxCreation(MatroskaFileServerDemux* newDemux, void* /*clientData*/) {
+   matroskaDemux = newDemux;
+@@ -51,6 +66,13 @@
+ }
+ 
+ int main(int argc, char** argv) {
++  struct sigaction stopAction = {};
++  stopAction.sa_handler = requestCoverageStop;
++  sigemptyset(&stopAction.sa_mask);
++  if (sigaction(SIGUSR1, &stopAction, NULL) != 0) {
++    perror("sigaction");
++    return 1;
++  }
+   // Begin by setting up our usage environment:
+   TaskScheduler* scheduler = BasicTaskScheduler::createNew();
+   env = BasicUsageEnvironment::createNew(*scheduler);
+@@ -439,6 +461,7 @@
+     *env << "\n(RTSP-over-HTTP tunneling is not available.)\n";
+   }
+ 
++  env->taskScheduler().scheduleDelayedTask(10000, pollCoverageStop, NULL);
+   env->taskScheduler().doEventLoop(); // does not return
+ 
+   return 0; // only to prevent compiler warning

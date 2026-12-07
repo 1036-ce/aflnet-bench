@@ -1,0 +1,30 @@
+[bench]
+desc = "AFLNet multi-instance tinydtls DTLS12 experiment"
+instances = 3
+afl_fuzz_args = ["-i","{input_dir}","-N","udp://127.0.0.1/20220","-P","DTLS12","-D","100000","-t","2000","-m","none", "-q", "3", "-s", "3", "-E", "-K"]
+target = "/opt/tinydtls-builds/fuzz/source/tests/dtls-server"
+target_args = []
+workdir = "{run_dir}"
+startup_timeout_seconds = 120
+shutdown_timeout_seconds = 20
+stalled_timeout_seconds = 20
+
+[bench.env]
+AFL_NO_UI = "1"
+AFL_SKIP_CPUFREQ = "1"
+AFL_NO_AFFINITY = "1"
+AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES = "1"
+AFLNET_BENCH_TARGET = "tinydtls"
+
+[bench.coverage]
+desc = "Replay every unique structured queue sequence against the matching gcov build"
+target = "/opt/tinydtls-builds/coverage/source/tests/dtls-server"
+target_args = []
+replayer = "/opt/aflnet/aflnet-replay"
+replay_args = ["DTLS12", "20220", "30", "1000"]
+per_sample_timeout_seconds = 3
+sample_every = 5
+source_root = "/opt/tinydtls-builds/coverage/source"
+
+[rebuild]
+desc = "Build current AFLNet and checksum-locked local tinydtls sources"

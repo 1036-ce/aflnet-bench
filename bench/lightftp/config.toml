@@ -1,0 +1,30 @@
+[bench]
+desc = "AFLNet multi-instance lightftp FTP experiment"
+instances = 3
+afl_fuzz_args = ["-i","{input_dir}","-N","tcp://127.0.0.1/2200","-P","FTP","-D","100000","-t","2000","-m","none","-x","/opt/aflnet/bench/lightftp/dictionary/ftp.dict", "-q", "3", "-s", "3", "-E", "-K"]
+target = "/opt/lightftp-builds/fuzz/source/Source/Release/fftp"
+target_args = ["/opt/aflnet-state/fftp.conf","2200"]
+workdir = "{run_dir}"
+startup_timeout_seconds = 120
+shutdown_timeout_seconds = 20
+stalled_timeout_seconds = 20
+
+[bench.env]
+AFL_NO_UI = "1"
+AFL_SKIP_CPUFREQ = "1"
+AFL_NO_AFFINITY = "1"
+AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES = "1"
+AFLNET_BENCH_TARGET = "lightftp"
+
+[bench.coverage]
+desc = "Replay every unique structured queue sequence against the matching gcov build"
+target = "/opt/lightftp-builds/coverage/source/Source/Release/fftp"
+target_args = ["/opt/aflnet-state/fftp.conf","2200"]
+replayer = "/opt/aflnet/aflnet-replay"
+replay_args = ["FTP", "2200", "1", "1000"]
+per_sample_timeout_seconds = 3
+sample_every = 5
+source_root = "/opt/lightftp-builds/coverage/source"
+
+[rebuild]
+desc = "Build current AFLNet and checksum-locked local lightftp sources"

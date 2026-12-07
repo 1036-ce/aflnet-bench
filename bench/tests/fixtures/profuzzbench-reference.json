@@ -1,0 +1,37 @@
+{
+  "repository": "https://github.com/profuzzbench/profuzzbench",
+  "revision": "8573ec81d68f2c1ffc8f5e605dfdd9c61fbeb074",
+  "dns_dictionary_hex": "0a",
+  "sources": {
+    "scripts/execution/profuzzbench_exec_all.sh": "a819d2ecb57eb1fef6e0eaf2e7c0ffcdb7a325c947a9c34b2c81af020276cbbe",
+    "subjects/DAAP/forked-daapd/cov_script.sh": "4548758a7fe20b0c6e7e300360bd88d85d7ca907d92fffeac2d95d83452207b1",
+    "subjects/DICOM/Dcmtk/cov_script.sh": "8ff5e1ff7e1a300cb5d183f839bc21bc7590bebbb426e33d00d61ad72e15de7d",
+    "subjects/DNS/Dnsmasq/cov_script.sh": "72ed53099ae2615b9af90ed2239a4719f3f8daa05c8d112293f6d2aad386fd1e",
+    "subjects/DNS/Dnsmasq/dns.dict": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
+    "subjects/DTLS/TinyDTLS/cov_script.sh": "45d06ca7263ca0b31ecd24aa36403625662754d1f4131e204d8353b8fd665108",
+    "subjects/FTP/BFTPD/cov_script.sh": "151ea93c9eac9df99a38d140fa20e26375b9f8c352aaa3760885468dc115e407",
+    "subjects/FTP/LightFTP/cov_script.sh": "d53cbea2055ffc17d85cab9b8e30dd322b441beb66fa3c6caddc6afb5c90b1d3",
+    "subjects/FTP/ProFTPD/cov_script.sh": "5090eb1a50d13e4043d7973e84d606bae76e39ccf3b627658144764b366ab53a",
+    "subjects/FTP/PureFTPD/cov_script.sh": "1534a38e87596940cbd3f6487b4f5d7e0b0f7a46c109252b28a4273367a8baf9",
+    "subjects/RTSP/Live555/cov_script.sh": "cdbcf5391ce2c629e081104626c5ee438ccad0f37d70a250295699d9f08c14a4",
+    "subjects/SIP/Kamailio/cov_script.sh": "9b3394c79fe07cdfbc2e32f3649656610090c27a214cf34d28beb22cee28b571",
+    "subjects/SMTP/Exim/cov_script.sh": "88bc56e26aa27d493c23e41523170260399c214550b8a7f43f455a3a881a66ee",
+    "subjects/SSH/OpenSSH/cov_script.sh": "23fbd749d743d48d2d8265e081068f0e72a91cf0eec11bfac57c4a94078f7b8a",
+    "subjects/TLS/OpenSSL/cov_script.sh": "aa25116624521e442be26d7399958468d2ce96b734cdf2c948db7905d184056c"
+  },
+  "targets": {
+    "bftpd": {"fuzz":{"-t":"5000","-D":"10000"},"replay_args":["FTP","1","1000"],"timeout_seconds":3},
+    "dcmtk": {"fuzz":{"-t":"5000","-D":"10000"},"replay_args":["DICOM","1","1000"],"timeout_seconds":3},
+    "dnsmasq": {"fuzz":{"-t":"5000","-D":"10000"},"replay_args":["DNS","1","1000"],"timeout_seconds":3},
+    "exim": {"fuzz":{"-t":"5000","-D":"10000","-W":"100"},"replay_args":["SMTP","100","1000"],"timeout_seconds":0},
+    "forked-daapd": {"fuzz":{"-t":"5000","-D":"200000"},"replay_args":["HTTP","100","10000"],"timeout_seconds":10},
+    "kamailio": {"fuzz":{"-t":"5000","-D":"50000","-l":"5061"},"replay_args":["SIP","1","1000"],"timeout_seconds":3},
+    "lightftp": {"fuzz":{"-t":"5000","-D":"10000"},"replay_args":["FTP","1","1000"],"timeout_seconds":3},
+    "live555": {"fuzz":{"-t":"5000","-D":"10000"},"replay_args":["RTSP","1","1000"],"timeout_seconds":3},
+    "openssh": {"fuzz":{"-t":"5000","-D":"10000","-W":"10"},"replay_args":["SSH","10","1000"],"timeout_seconds":3},
+    "openssl": {"fuzz":{"-t":"5000","-D":"10000","-W":"100"},"replay_args":["TLS","100","1000"],"timeout_seconds":3},
+    "proftpd": {"fuzz":{"-t":"5000","-D":"10000"},"replay_args":["FTP","1","1000"],"timeout_seconds":3},
+    "pureftpd": {"fuzz":{"-t":"5000","-D":"10000"},"replay_args":["FTP","1","1000"],"timeout_seconds":3},
+    "tinydtls": {"fuzz":{"-t":"5000","-D":"10000","-W":"30"},"replay_args":["DTLS12","30","1000"],"timeout_seconds":3}
+  }
+}

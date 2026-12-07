@@ -1,0 +1,12 @@
+[
+  {
+    "name": "source",
+    "upstream": "https://github.com/assist-project/tinydtls-fuzz.git",
+    "revision": "06995d43e9eba892aa7db604b3879b5f91872328",
+    "sha256": "c8839882a8cec791ff73bd05737e91d3b3537f564f7bf776b3a0982986dfeaa2",
+    "bytes": 166451,
+    "license_files": [
+      "LICENSE"
+    ]
+  }
+]

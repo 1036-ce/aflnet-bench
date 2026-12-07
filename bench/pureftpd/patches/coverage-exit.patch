@@ -1,0 +1,12 @@
+diff --git a/src/ftpd.c b/src/ftpd.c
+--- a/src/ftpd.c
++++ b/src/ftpd.c
+@@ -299,7 +299,7 @@ void _EXIT(const int status)
+ #ifdef FTPWHO
+     ftpwho_exit();
+ #endif
+-    _exit(status);
++    exit(status);
+ }
+ 
+ static char replybuf[MAX_SERVER_REPLY_LEN * 4U];

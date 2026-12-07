@@ -1,0 +1,12 @@
+[
+  {
+    "name": "source",
+    "upstream": "https://sourceforge.net/projects/bftpd/",
+    "revision": "5.7",
+    "sha256": "21536d07686676e8156da26a1a912a6129d2b870ce25259cae35b516fcec3423",
+    "bytes": 162663,
+    "license_files": [
+      "./COPYING"
+    ]
+  }
+]

@@ -1,0 +1,50 @@
+diff --git a/src/inet.c b/src/inet.c
+--- a/src/inet.c
++++ b/src/inet.c
+@@ -28,6 +28,7 @@
+ 
+ #include "conf.h"
+ #include "privs.h"
++#include <poll.h>
+ 
+ extern unsigned char is_master;
+ extern server_rec *main_server;
+@@ -1505,6 +1506,25 @@
+   return fd;
+ }
+ 
++/* SIGTERM records a pending shutdown; signal() may restart accept().
++ * Poll first so shutdown is processed even without a passive data client,
++ * including a signal arriving between pr_signals_handle() and poll().
++ */
++static int wait_for_passive_connection(int fd) {
++  struct pollfd descriptor;
++  int ready;
++
++  memset(&descriptor, 0, sizeof(descriptor));
++  descriptor.fd = fd;
++  descriptor.events = POLLIN;
++  for (;;) {
++    pr_signals_handle();
++    ready = poll(&descriptor, 1, 100);
++    if (ready == 0 || (ready < 0 && errno == EINTR)) continue;
++    return ready;
++  }
++}
++
+ /* Accepts a new connection, cloning the existing conn_t and returning
+  * it, or NULL upon error.
+  */
+@@ -1543,6 +1563,12 @@
+   while (TRUE) {
+     pr_signals_handle();
+ 
++    if (wait_for_passive_connection(d->listen_fd) < 0) {
++      d->mode = CM_ERROR;
++      d->xerrno = errno;
++      break;
++    }
++
+     fd = accept(d->listen_fd, pr_netaddr_get_sockaddr(&na), &nalen);
+     if (fd < 0) {
+       if (errno == EINTR) {

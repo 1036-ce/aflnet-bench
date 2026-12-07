@@ -1,0 +1,44 @@
+diff --git a/tests/dtls-server.c b/tests/dtls-server.c
+--- a/tests/dtls-server.c
++++ b/tests/dtls-server.c
+@@ -13,6 +13,7 @@
+ #include <sys/time.h>
+ #include <netdb.h>
+ #include <signal.h>
++#include <gcov.h>
+ 
+ #include "tinydtls.h" 
+ #include "dtls.h" 
+@@ -153,12 +154,19 @@
+ 		&session->addr.sa, session->size);
+ }
+ 
++/* Preserve completed work if a later datagram terminates the process.
++ * Reset after dumping so repeated checkpoints do not double-count. */
++static void coverage_checkpoint(void) {
++  __gcov_dump();
++  __gcov_reset();
++}
++
+ static int
+ dtls_handle_read(struct dtls_context_t *ctx) {
+   int *fd;
+   session_t session;
+   static uint8_t buf[DTLS_MAX_BUF];
+-  int len;
++  int len, result;
+ 
+   fd = dtls_get_app_data(ctx);
+ 
+@@ -180,7 +188,10 @@
+     }
+   }
+ 
+-  return dtls_handle_message(ctx, &session, buf, len);
++  coverage_checkpoint();
++  result = dtls_handle_message(ctx, &session, buf, len);
++  coverage_checkpoint();
++  return result;
+ }    
+ 
+ static int

@@ -1,0 +1,13 @@
+[
+  {
+    "name": "source",
+    "upstream": "https://github.com/openssl/openssl.git",
+    "revision": "0437435a960123be1ced766d18d715f939698345",
+    "sha256": "f8a4807a6e8e5aed08752d0c2f60fa46311c12b4d8a9ef4e992179a64bbcf605",
+    "bytes": 9585197,
+    "license_files": [
+      "LICENSE",
+      "external/perl/Text-Template-1.56/LICENSE"
+    ]
+  }
+]

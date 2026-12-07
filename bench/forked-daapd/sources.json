@@ -1,0 +1,26 @@
+[
+  {
+    "name": "source",
+    "upstream": "https://github.com/ejurgensen/forked-daapd.git",
+    "revision": "2ca10d9bba7af5a21e6f194f287e3e076a0db492",
+    "sha256": "f0481a57671a7e1fd9a7de4bd6d4fed4a952d6ca1eca16a21609057c842a3e7a",
+    "bytes": 5373819,
+    "license_files": [
+      "COPYING"
+    ]
+  },
+  {
+    "name": "ffmpeg",
+    "upstream": "https://github.com/FFmpeg/FFmpeg.git",
+    "revision": "71fb6132637a2a430375c24afc381fff8b854fe7",
+    "sha256": "a414a92862d7f570a2d6cc6997514d1ebb09b5c1e1245d70eebcb77d6c5dcc60",
+    "bytes": 13714479,
+    "license_files": [
+      "COPYING.GPLv2",
+      "COPYING.GPLv3",
+      "COPYING.LGPLv2.1",
+      "COPYING.LGPLv3",
+      "LICENSE.md"
+    ]
+  }
+]

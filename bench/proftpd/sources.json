@@ -1,0 +1,14 @@
+[
+  {
+    "name": "source",
+    "upstream": "https://github.com/proftpd/proftpd.git",
+    "revision": "4017eff8305cdb073417c91029d098e8dfcc261e",
+    "sha256": "fef6137242adecdfcabff7463f457c0b765575c0c55f676d50e33268bebe19a8",
+    "bytes": 20263286,
+    "license_files": [
+      "COPYING",
+      "doc/license.txt",
+      "lib/libltdl/COPYING.LIB"
+    ]
+  }
+]

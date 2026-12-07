@@ -1,0 +1,14 @@
+diff --git a/src/signals.c b/src/signals.c
+--- a/src/signals.c
++++ b/src/signals.c
+@@ -423,7 +423,10 @@
+  * signals received by the signal handlers, to avoid signal handler-based
+  * race conditions.
+  */
++extern void aflnet_bench_poll_stop(void);
++
+ void pr_signals_handle(void) {
++  aflnet_bench_poll_stop();
+   table_handling_signal(TRUE);
+ 
+   if (errno == EINTR &&

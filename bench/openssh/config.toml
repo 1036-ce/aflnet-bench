@@ -1,0 +1,30 @@
+[bench]
+desc = "AFLNet multi-instance openssh SSH experiment"
+instances = 3
+afl_fuzz_args = ["-i","{input_dir}","-N","tcp://127.0.0.1/22","-P","SSH","-D","100000","-t","2000","-m","none","-x","/opt/aflnet/bench/openssh/dictionary/ssh.dict", "-q", "3", "-s", "3", "-E", "-K"]
+target = "/opt/openssh-builds/fuzz/source/sshd"
+target_args = ["-d","-e","-p","22","-r","-f","/opt/aflnet-state/sshd_config"]
+workdir = "{run_dir}"
+startup_timeout_seconds = 120
+shutdown_timeout_seconds = 20
+stalled_timeout_seconds = 20
+
+[bench.env]
+AFL_NO_UI = "1"
+AFL_SKIP_CPUFREQ = "1"
+AFL_NO_AFFINITY = "1"
+AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES = "1"
+AFLNET_BENCH_TARGET = "openssh"
+
+[bench.coverage]
+desc = "Replay every unique structured queue sequence against the matching gcov build"
+target = "/opt/openssh-builds/coverage/source/sshd"
+target_args = ["-d","-e","-p","22","-r","-f","/opt/aflnet-state/sshd_config"]
+replayer = "/opt/aflnet/aflnet-replay"
+replay_args = ["SSH", "22", "10", "1000"]
+per_sample_timeout_seconds = 3
+sample_every = 5
+source_root = "/opt/openssh-builds/coverage/source"
+
+[rebuild]
+desc = "Build current AFLNet and checksum-locked local openssh sources"

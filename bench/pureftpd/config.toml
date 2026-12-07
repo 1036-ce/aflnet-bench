@@ -1,0 +1,30 @@
+[bench]
+desc = "AFLNet multi-instance pureftpd FTP experiment"
+instances = 3
+afl_fuzz_args = ["-i","{input_dir}","-N","tcp://127.0.0.1/21","-P","FTP","-D","100000","-t","2000","-m","none","-x","/opt/aflnet/bench/pureftpd/dictionary/ftp.dict", "-q", "3", "-s", "3", "-E", "-K"]
+target = "/opt/pureftpd-builds/fuzz/source/src/pure-ftpd"
+target_args = ["-A","-S","127.0.0.1,21","-H"]
+workdir = "{run_dir}"
+startup_timeout_seconds = 120
+shutdown_timeout_seconds = 20
+stalled_timeout_seconds = 20
+
+[bench.env]
+AFL_NO_UI = "1"
+AFL_SKIP_CPUFREQ = "1"
+AFL_NO_AFFINITY = "1"
+AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES = "1"
+AFLNET_BENCH_TARGET = "pureftpd"
+
+[bench.coverage]
+desc = "Replay every unique structured queue sequence against the matching gcov build"
+target = "/opt/pureftpd-builds/coverage/source/src/pure-ftpd"
+target_args = ["-A","-S","127.0.0.1,21","-H"]
+replayer = "/opt/aflnet/aflnet-replay"
+replay_args = ["FTP", "21", "1", "1000"]
+per_sample_timeout_seconds = 3
+sample_every = 5
+source_root = "/opt/pureftpd-builds/coverage/source"
+
+[rebuild]
+desc = "Build current AFLNet and checksum-locked local pureftpd sources"

@@ -1,0 +1,33 @@
+[
+  {
+    "name": "source",
+    "upstream": "https://github.com/kamailio/kamailio.git",
+    "revision": "2648eb330b133a20f1398d59a28c53532106cad3",
+    "sha256": "e81d39dcefa6a2cb55507e57f75cfbbbbe7afe5f7e1fabe669611fdb98ea1b7e",
+    "bytes": 12563318,
+    "license_files": [
+      "COPYING",
+      "src/modules/janssonrpcc/unit_tests/seatest/license.txt",
+      "src/modules/sca/LICENSE",
+      "utils/kamcmd/license.h"
+    ]
+  },
+  {
+    "name": "pjproject",
+    "upstream": "https://github.com/pjsip/pjproject.git",
+    "revision": "bba95b8a95c0a9e8c1939166fd20083ae9e3e956",
+    "sha256": "927ab77811d3bc29aba9cfb590ce6bc7fa8caab13468ae4d73f1d5446fa4bfdf",
+    "bytes": 8796641,
+    "license_files": [
+      "COPYING",
+      "third_party/resample/COPYING",
+      "third_party/speex/COPYING",
+      "third_party/srtp/LICENSE",
+      "third_party/threademulation/Microsoft Permissive License.txt",
+      "third_party/webrtc/LICENSE",
+      "third_party/webrtc/LICENSE_THIRD_PARTY",
+      "third_party/yuv/LICENSE",
+      "third_party/yuv/LICENSE_THIRD_PARTY"
+    ]
+  }
+]
