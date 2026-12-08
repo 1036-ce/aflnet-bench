@@ -1,7 +1,7 @@
 [bench]
 desc = "AFLNet multi-instance kamailio SIP experiment"
 instances = 3
-afl_fuzz_args = ["-i","{input_dir}","-N","udp://127.0.0.1/5060","-P","SIP","-l","5061","-D","50000","-t","5000","-m","none", "-q", "3", "-s", "3", "-E", "-K"]
+afl_fuzz_args = ["-i","{input_dir}","-N","udp://127.0.0.1/5060","-P","SIP","-l","5061","-D","100000","-t","5000","-m","none", "-q", "3", "-s", "3", "-E", "-K"]
 target = "/opt/kamailio-builds/fuzz/source/src/kamailio"
 target_args = ["-f","/opt/aflnet-state/kamailio-basic.cfg","-L","/opt/kamailio-builds/fuzz/source/src/modules","-Y","/opt/aflnet-state","-n","1","-D","-E"]
 workdir = "{run_dir}"
