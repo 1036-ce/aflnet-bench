@@ -1,7 +1,28 @@
 **
 !Makefile
-!*.c
-!*.h
+# Wildcard re-includes force Docker to traverse excluded, unreadable results.
+!afl-analyze.c
+!afl-as.c
+!afl-as.h
+!afl-fuzz.c
+!afl-gcc.c
+!afl-gotcpu.c
+!afl-replay.c
+!afl-showmap.c
+!afl-tmin.c
+!aflnet-replay.c
+!aflnet.c
+!aflnet.h
+!alloc-inl.h
+!android-ashmem.h
+!config.h
+!debug.h
+!hash.h
+!khash.h
+!klist.h
+!test-instr.c
+!test-libfuzzer-target.c
+!types.h
 !llvm_mode/
 !llvm_mode/**
 !bench/
@@ -18,3 +39,4 @@
 **/*.so
 **/*.gcda
 **/*.gcno
+**/target/

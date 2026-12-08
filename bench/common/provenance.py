@@ -18,7 +18,7 @@ def inputs(root, target):
         paths.extend((root / relative).rglob("*"))
     result = {}
     for path in sorted(set(paths)):
-        if "__pycache__" in path.parts or path.suffix in IGNORED_SUFFIXES:
+        if {"__pycache__", "target"}.intersection(path.relative_to(root).parts) or path.suffix in IGNORED_SUFFIXES:
             continue
         name = path.relative_to(root).as_posix()
         if path.is_symlink():

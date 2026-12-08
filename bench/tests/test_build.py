@@ -90,6 +90,8 @@ class BuildTests(unittest.TestCase):
             root = Path(temporary)
             self.fixture(root)
             for name in ("bench/other/source.c", "target/previous/result.json", "profuzzbench/README.md",
+                         "bench/live555/target/previous/result.json", "bench/common/target/generated.c",
+                         "llvm_mode/target/previous/config.h",
                          "bench/live555/scripts/__pycache__/build.pyc"):
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -98,7 +100,7 @@ class BuildTests(unittest.TestCase):
             self.assertIn("bench/live555/src/genMakefiles", manifest)
             self.assertIn("afl-fuzz.c", manifest)
             self.assertIn("llvm_mode/Makefile", manifest)
-            self.assertFalse(any("other" in name or "target/" in name or "__pycache__" in name or "profuzzbench" in name
+            self.assertFalse(any("other" in name or "target" in Path(name).parts or "__pycache__" in name or "profuzzbench" in name
                                  for name in manifest))
 
     def test_image_removal_failure_prevents_build_and_preserves_failure_report(self):

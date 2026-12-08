@@ -53,3 +53,11 @@ python3 aflnet_bench.py bench all 60 --tag candidate --instances 3
 ```bash
 python3 -m unittest discover -s bench/tests -v
 ```
+
+验证全部目标的 Docker 上下文规则（需要 Docker 和非 root 客户端；使用临时 scratch 构建，不运行目标程序）：
+
+```bash
+AFLNET_TEST_DOCKER_CONTEXT=1 python3 -m unittest bench.tests.test_docker_context -v
+```
+
+各目标的 `Dockerfile.dockerignore` 显式列出根目录的 C 源码和头文件。添加此类文件时需同步这些清单；避免使用 `!*.c`、`!*.h`，它们会使 Docker 遍历已排除的结果目录，遇到不可读输出时导致构建失败。
