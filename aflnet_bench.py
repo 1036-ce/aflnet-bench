@@ -2,15 +2,83 @@
 """Build pinned ProFuzzBench target images and run AFLNet with gcov replay."""
 
 import argparse
+from concurrent.futures import as_completed, ThreadPoolExecutor, wait
 import json
 import math
 import sys
+import threading
 
 from bench.common.config import ConfigError, ROOT, SUPPORTED_TARGETS, image_name, load
 from bench.common.execution import new_output, run
 from bench.common.images import Blocked, rebuild
 from bench.common.preflight import inspect
 from bench.common.state import write_json
+
+
+def rebuild_all(targets, tag, jobs, output):
+    targets = sorted(targets)
+    jobs = min(jobs, len(targets))
+    cancelled = threading.Event()
+    rows = {}
+    interrupted = False
+
+    def build(target):
+        if cancelled.is_set():
+            return {"target": target, "status": "BLOCKED", "reason": "Interrupted before build started"}
+        try:
+            code = rebuild(target, tag, cancel_event=cancelled)
+            row = {"target": target, "status": {0: "PASS", 1: "FAIL", 2: "BLOCKED"}[code]}
+            if code == 1 and cancelled.is_set():
+                row["reason"] = "Interrupted during build"
+            return row
+        except (OSError, ValueError, Blocked) as error:
+            return {"target": target, "status": "BLOCKED", "reason": str(error)}
+        except Exception as error:
+            return {"target": target, "status": "FAIL", "reason": str(error)}
+
+    def save():
+        write_json(output / "batch.json", {"task": "rebuild", "jobs": jobs, "interrupted": interrupted,
+                                           "targets": [rows[target] for target in sorted(rows)]})
+
+    save()
+    print(f"[rebuild all] {len(targets)} targets; jobs: {jobs}; report: {output / 'batch.json'}", flush=True)
+    pool = ThreadPoolExecutor(max_workers=jobs)
+    futures = {}
+    try:
+        for target in targets:
+            futures[pool.submit(build, target)] = target
+        for future in as_completed(futures):
+            rows[futures[future]] = future.result()
+            save()
+    except KeyboardInterrupt:
+        interrupted = True
+        cancelled.set()
+    except BaseException:
+        cancelled.set()
+        raise
+    finally:
+        # Poll completion before joining threads so repeated Ctrl+C still signals
+        # cancellation without interrupting a long Thread.join().
+        while True:
+            if cancelled.is_set():
+                for future in futures:
+                    future.cancel()
+            try:
+                if all(future.done() for future in futures):
+                    pool.shutdown(wait=True, cancel_futures=cancelled.is_set())
+                    break
+                wait(futures, timeout=.2)
+            except KeyboardInterrupt:
+                interrupted = True
+                cancelled.set()
+        for future, target in futures.items():
+            rows[target] = ({"target": target, "status": "BLOCKED", "reason": "Interrupted before build started"}
+                            if future.cancelled() else future.result())
+        for target in targets:
+            rows.setdefault(target, {"target": target, "status": "BLOCKED", "reason": "Interrupted before build started"})
+        save()
+    return 130 if interrupted else 1 if any(row["status"] == "FAIL" for row in rows.values()) else 2 if any(
+        row["status"] == "BLOCKED" for row in rows.values()) else 0
 
 
 def main(argv=None):
@@ -22,6 +90,8 @@ def main(argv=None):
     build = tasks.add_parser("rebuild", help="Build the target image from local current sources")
     build.add_argument("target")
     build.add_argument("--tag", default="latest")
+    build.add_argument("--jobs", type=int,
+                       help="Maximum concurrent image builds for rebuild all (default: all targets); 1 runs serially")
     bench = tasks.add_parser("bench", help="Run isolated AFLNet fuzzers, then replay the queue for gcov")
     bench.add_argument("target")
     bench.add_argument("duration", type=float)
@@ -30,6 +100,9 @@ def main(argv=None):
     bench.add_argument("--output")
     args = parser.parse_args(argv)
     try:
+        if args.task == "rebuild" and args.jobs is not None:
+            if args.target != "all" or args.jobs <= 0:
+                raise ConfigError("--jobs must be positive and is only supported for rebuild all")
         if args.task == "list":
             print("\n".join(sorted(SUPPORTED_TARGETS)))
             return 0
@@ -52,11 +125,14 @@ def main(argv=None):
                                          args.instances is not None and not 1 <= args.instances <= 128):
                 raise ConfigError("Invalid batch duration or instance count")
             output = new_output(ROOT, "all", getattr(args, "output", None))
+            if args.task == "rebuild":
+                code = rebuild_all(SUPPORTED_TARGETS, args.tag, args.jobs or len(SUPPORTED_TARGETS), output)
+                print(f"Batch report: {output / 'batch.json'}")
+                return code
             rows = []
             for target in sorted(SUPPORTED_TARGETS):
                 try:
-                    code = rebuild(target, args.tag) if args.task == "rebuild" else run(
-                        target, args.duration, args.tag, args.instances, str(output / target))
+                    code = run(target, args.duration, args.tag, args.instances, str(output / target))
                     row = {"target": target, "status": {0: "PASS", 1: "FAIL", 2: "BLOCKED"}[code]}
                 except (OSError, ValueError, Blocked) as error:
                     row = {"target": target, "status": "BLOCKED", "reason": str(error)}

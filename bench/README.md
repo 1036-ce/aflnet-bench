@@ -18,12 +18,17 @@ python3 aflnet_bench.py preflight all
 python3 aflnet_bench.py rebuild lightftp --tag candidate
 python3 aflnet_bench.py bench lightftp 60 --tag candidate --instances 3
 
-# 串行执行全部 13 个目标；逐目标保留 PASS/FAIL/BLOCKED
+# 默认并行构建全部 13 个目标；用 --jobs 限制并发，--jobs 1 串行构建
 python3 aflnet_bench.py rebuild all --tag candidate
+python3 aflnet_bench.py rebuild all --tag candidate --jobs 2
+
+# 串行执行全部目标的实验；逐目标保留 PASS/FAIL/BLOCKED
 python3 aflnet_bench.py bench all 60 --tag candidate --instances 3
 ```
 
 镜像名为 `aflnet-<target>:<tag>`，默认 `latest`。若同名镜像存在，先执行不带 force 的删除；删除失败立即停止。构建可使用 Docker 缓存，初次安装依赖需要网络，不自动下载目标源码。批量结果为 `target/bench/all/日期-时间/batch.json`，任一目标失败或阻塞，整批返回非零；`preflight` 的 READY 仅表示静态输入齐全。
+
+`rebuild all` 为每个目标保留独立日志，单个目标失败后继续构建其余目标；批量报告随完成进度原子更新，并按目标名排序。Ctrl+C 会取消排队任务、终止本轮命令的进程组、保留报告并返回 130。`--jobs` 仅用于 `rebuild all`，必须是正整数。
 
 | target | ProFuzzBench subject | 协议/端口 | 额外资源或状态 |
 | --- | --- | --- | --- |
