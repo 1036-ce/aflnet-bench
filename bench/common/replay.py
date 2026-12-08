@@ -261,6 +261,7 @@ def replay_one(config, sample, runtime, logs, number, source):
 
 def run(config, manifest, output, target_name, target_root=Path("/opt/aflnet/bench")):
     settings = config["bench"]["coverage"]
+    write_json(output / "state.json", {"phase": "coverage", "replayed": 0, "total": len(manifest["sequences"])})
     directory = output / "coverage"
     directory.mkdir()
     runtime, logs, snapshots = directory / "runtime", directory / "logs", directory / "samples"

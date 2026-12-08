@@ -4,15 +4,85 @@ import copy
 from datetime import datetime, timezone
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import time
 
 from .config import ROOT, image_name, load, validate
 from .images import Blocked, command
 from .state import write_json
+
+
+class Progress:
+    """Render stage snapshots without using host startup time as fuzzing progress."""
+
+    def __init__(self, duration, stream=None):
+        self.duration = duration
+        self.stream = sys.stdout if stream is None else stream
+        self.phase = None
+        self.line = ""
+
+    @staticmethod
+    def percent(completed, total):
+        if any(isinstance(value, bool) or not isinstance(value, (int, float))
+               for value in (completed, total)):
+            return None
+        try:
+            if not math.isfinite(completed) or not math.isfinite(total) or total <= 0:
+                return None
+            return min(1, max(0, completed / total)) * 100
+        except OverflowError:
+            return None
+
+    def update(self, state):
+        if not isinstance(state, dict) or not isinstance(state.get("phase"), str) or not state["phase"]:
+            return
+        phase = state["phase"]
+        detail = None
+        if phase == "fuzzing":
+            seconds = state.get("seconds")
+            percentage = self.percent(seconds, self.duration)
+            if percentage is not None:
+                remaining = math.ceil(self.duration - min(self.duration, max(0, seconds)))
+                hours, remaining = divmod(remaining, 3600)
+                minutes, seconds = divmod(remaining, 60)
+                detail = f"{percentage:.1f}% ETA {hours:02d}:{minutes:02d}:{seconds:02d}"
+        elif phase == "coverage":
+            replayed, total = state.get("replayed"), state.get("total")
+            if type(replayed) is int and type(total) is int and 0 <= replayed <= total:
+                detail = f"{replayed}/{total}"
+        elif phase == "startup":
+            started, total = state.get("started_instances"), state.get("instances")
+            if type(started) is int and type(total) is int and 0 <= started <= total and total > 0:
+                detail = f"{started}/{total}"
+        if phase == self.phase and detail is None:
+            return
+        line = f"[bench] {phase}"
+        if detail is not None:
+            line += f" {detail}"
+        if phase != self.phase:
+            self.finish()
+            self.phase = phase
+        if line != self.line:
+            print("\r" + line + " " * max(0, len(self.line) - len(line)),
+                  end="", file=self.stream, flush=True)
+            self.line = line
+
+    def read(self, path):
+        try:
+            state = json.loads(path.read_text())
+        except (OSError, ValueError):
+            return
+        self.update(state)
+
+    def finish(self):
+        if self.line:
+            print(file=self.stream, flush=True)
+        self.phase, self.line = None, ""
 
 
 def new_output(root, target, requested):
@@ -40,6 +110,7 @@ def run(target, duration, tag="latest", instances=None, output=None, root=ROOT):
     write_json(output / "request.json", request)
     write_json(output / "result.json", result)
     container_id, attach = None, None
+    progress = Progress(duration)
     print(f"[bench] {image}; results: {output}", flush=True)
     try:
         with (output / "docker.log").open("w") as log:
@@ -78,14 +149,11 @@ def run(target, duration, tag="latest", instances=None, output=None, root=ROOT):
             with (output / "container.log").open("w") as transcript:
                 attach = subprocess.Popen(["docker", "start", "--attach", container_id], stdout=transcript,
                                           stderr=transcript, start_new_session=True)
-                next_report = time.monotonic() + 20
+                progress.update({"phase": "starting container"})
                 while attach.poll() is None:
-                    if time.monotonic() >= next_report:
-                        path = output / "state.json"
-                        state = json.loads(path.read_text()) if path.exists() else {"phase": "starting container"}
-                        print("[bench] " + json.dumps(state), flush=True)
-                        next_report = time.monotonic() + 20
+                    progress.read(output / "state.json")
                     time.sleep(.5)
+                progress.read(output / "state.json")
             state = json.loads(command(["docker", "inspect", "--format", "{{json .State}}", container_id],
                                        log, capture=True, timeout=30))
             result["container_exit_code"] = state["ExitCode"]
@@ -101,6 +169,7 @@ def run(target, duration, tag="latest", instances=None, output=None, root=ROOT):
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, KeyboardInterrupt) as error:
         result["reason"] = str(error) or "Interrupted by user"
     finally:
+        progress.finish()
         if container_id:
             try:
                 with (output / "docker.log").open("a") as log:

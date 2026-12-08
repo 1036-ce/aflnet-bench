@@ -31,7 +31,8 @@ def main(request_path):
         if request["instances"] != config["bench"]["instances"]:
             raise ValueError("Request instances and effective config disagree")
         result["config"] = config
-        write_json(output / "state.json", {"phase": "startup"})
+        write_json(output / "state.json", {"phase": "startup", "started_instances": 0,
+                                          "instances": request["instances"]})
         fuzzing, manifest = fuzz(config, request["instances"], request["duration"], output, request["target"])
         result["fuzzing"] = fuzzing
         if fuzzing["status"] != "PASS":

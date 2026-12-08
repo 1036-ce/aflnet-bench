@@ -163,6 +163,8 @@ def run(config, count, duration, output, target_name):
                 if info(record["pid"])["state"] in "ZTXt":
                     raise RuntimeError("A launcher or fuzzer exited during startup")
             pids = [record["pid"] for record in records]
+            write_json(output / "state.json", {"phase": "startup", "started_instances": len(pids),
+                                              "instances": count})
             catalog.scan("startup", pids)
             current = []
             for sid in range(count):

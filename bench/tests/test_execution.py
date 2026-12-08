@@ -99,6 +99,48 @@ class CatalogTests(unittest.TestCase):
             self.assertEqual(cmd[cmd.index("-o") + 1], "/work/runtime/out")
 
 
+class FuzzProgressTests(unittest.TestCase):
+    def test_startup_publishes_launch_counts_in_single_and_parallel_modes(self):
+        for count in (1, 3):
+            with self.subTest(instances=count), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary).resolve()
+                target = root / "targets/live555"
+                (target / "assets").mkdir(parents=True)
+                (target / "corpus").mkdir()
+                value = copy.deepcopy(config.load("live555"))
+                value["bench"].update(workdir="{run_dir}", instances=count)
+                processes = [mock.Mock(pid=1337000 + slot) for slot in range(count)]
+                for process in processes:
+                    process.poll.return_value = None
+                trees = [mock.Mock() for _ in processes]
+                launches = iter(range(count + 1))
+                snapshots = []
+
+                def collect():
+                    launched = next(launches, None)
+                    if launched is None:
+                        raise RuntimeError("fixture ended during startup")
+                    execution.write_json(root / "runtime/launch-state.json",
+                                         [{"pid": process.pid} for process in processes[:launched]])
+
+                def path(name):
+                    return root / "targets" if name == "/opt/aflnet/bench" else Path(name)
+
+                trees[0].collect.side_effect = collect
+                with mock.patch.object(fuzz, "Path", side_effect=path), \
+                        mock.patch.object(fuzz.subprocess, "run"), \
+                        mock.patch.object(fuzz.subprocess, "Popen", side_effect=processes), \
+                        mock.patch.object(fuzz, "ProcessTree", side_effect=trees), \
+                        mock.patch.object(fuzz, "stop_trees", return_value={"exit_code": 0}), \
+                        mock.patch.object(fuzz, "info", return_value={"state": "S"}), \
+                        mock.patch.object(fuzz.time, "sleep", side_effect=lambda unused:
+                                          snapshots.append(json.loads((root / "state.json").read_text()))):
+                    result, _ = fuzz.run(value, count, 60, root, "live555")
+                self.assertEqual(snapshots, [{"phase": "startup", "started_instances": n, "instances": count}
+                                             for n in range(count + 1)])
+                self.assertEqual(result["reason"], "fixture ended during startup")
+
+
 class ReplayTests(unittest.TestCase):
     def test_zero_replayer_exit_without_new_gcov_data_fails(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -132,7 +174,12 @@ class ReplayTests(unittest.TestCase):
             manifest = {"invalid_files": {}, "sequences": [{"sha256": "sample", "first_observed_seconds": 0, "phase": "startup"}]}
             counters = {"lines_covered": 1, "lines_total": 2, "lines_percent": 50,
                         "branches_covered": 1, "branches_total": 2, "branches_percent": 50}
-            with mock.patch.object(replay, "replay_one", return_value={"status": "FAIL", "reason": "fixture replay error"}), \
+            def replay_one(*unused):
+                self.assertEqual(json.loads((root / "state.json").read_text()),
+                                 {"phase": "coverage", "replayed": 0, "total": 1})
+                return {"status": "FAIL", "reason": "fixture replay error"}
+
+            with mock.patch.object(replay, "replay_one", side_effect=replay_one), \
                     mock.patch.object(replay, "collect", return_value=counters):
                 result = replay.run(value, manifest, root, "live555", root / "targets")
             self.assertEqual(result["status"], "FAIL")
@@ -140,7 +187,215 @@ class ReplayTests(unittest.TestCase):
             self.assertTrue((root / "coverage/result.json").is_file())
 
 
+class ProgressTests(unittest.TestCase):
+    def test_startup_refreshes_launched_count_and_keeps_it_when_unavailable(self):
+        stream = io.StringIO()
+        progress = execution.Progress(60, stream)
+        progress.update({"phase": "startup", "started_instances": 0, "instances": 3})
+        progress.update({"phase": "startup", "started_instances": 2, "instances": 3})
+        before = stream.getvalue()
+        for started, total in ((2, 3), (None, 3), (True, 3), (1.5, 3), (-1, 3), (4, 3), (0, 0)):
+            progress.update({"phase": "startup", "started_instances": started, "instances": total})
+        progress.update({"phase": "startup"})  # Older images omit instance counts.
+        self.assertEqual(stream.getvalue(), before)
+        progress.update({"phase": "startup", "started_instances": 3, "instances": 3})
+        progress.update({"phase": "fuzzing", "seconds": 0})
+        progress.finish()
+        self.assertEqual(stream.getvalue(), "\r[bench] startup 0/3\r[bench] startup 2/3"
+                         "\r[bench] startup 3/3\n\r[bench] fuzzing 0.0% ETA 00:01:00\n")
+
+    def test_fuzzing_eta_uses_running_seconds_and_rounds_remaining_time_up(self):
+        for duration, elapsed, expected in ((60, 15, "25.0% ETA 00:00:45"),
+                                             (60, 59.9, "99.8% ETA 00:00:01"),
+                                             (60, 60, "100.0% ETA 00:00:00"),
+                                             (60, 80, "100.0% ETA 00:00:00"),
+                                             (60, -5, "0.0% ETA 00:01:00"),
+                                             (90061, 0, "0.0% ETA 25:01:01")):
+            with self.subTest(duration=duration, elapsed=elapsed):
+                stream = io.StringIO()
+                progress = execution.Progress(duration, stream)
+                progress.update({"phase": "fuzzing", "seconds": elapsed})
+                before = stream.getvalue()
+                for missing in (None, "15", True, float("nan"), float("inf")):
+                    progress.update({"phase": "fuzzing", "seconds": missing})
+                self.assertEqual(stream.getvalue(), before)
+                progress.finish()
+                self.assertEqual(stream.getvalue(), f"\r[bench] fuzzing {expected}\n")
+
+    def test_coverage_displays_exact_counts_including_empty_queue(self):
+        stream = io.StringIO()
+        progress = execution.Progress(60, stream)
+        progress.update({"phase": "coverage", "replayed": 0, "total": 0})
+        progress.update({"phase": "coverage", "replayed": 0, "total": 12})
+        progress.update({"phase": "coverage", "replayed": 7, "total": 12})
+        progress.update({"phase": "coverage", "replayed": 12, "total": 12})
+        progress.finish()
+        self.assertEqual(stream.getvalue(), "\r[bench] coverage 0/0\r[bench] coverage 0/12"
+                         "\r[bench] coverage 7/12\r[bench] coverage 12/12\n")
+
+    def test_refresh_flush_and_stage_line_lifecycle(self):
+        stream = mock.Mock(wraps=io.StringIO())
+        progress = execution.Progress(60, stream)
+        progress.update({"phase": "startup"})
+        self.assertEqual(stream.flush.call_count, 1)
+        progress.update({"phase": "startup", "seconds": 1000})
+        self.assertEqual(stream.flush.call_count, 1)
+        progress.update({"phase": "fuzzing", "seconds": 15})
+        progress.update({"phase": "fuzzing", "seconds": 15.001})
+        self.assertEqual(stream.flush.call_count, 3)  # newline, then changed content
+        progress.update({"phase": "fuzzing", "seconds": 30})
+        progress.update({"phase": "coverage", "replayed": 1, "total": 4})
+        progress.update({"phase": "finished", "status": "FAIL"})
+        progress.finish()
+        progress.finish()
+        self.assertEqual(stream.getvalue(),
+                         "\r[bench] startup\n\r[bench] fuzzing 25.0% ETA 00:00:45"
+                         "\r[bench] fuzzing 50.0% ETA 00:00:30\n"
+                         "\r[bench] coverage 1/4\n\r[bench] finished\n")
+
+    def test_percent_clamps_and_rejects_unavailable_values(self):
+        for completed, total, expected in ((15, 60, 25), (1, 3, 100 / 3), (0, 4, 0),
+                                            (-2, 4, 0), (5, 4, 100), (1e308, 1e-308, 100),
+                                            (0, 0, None), (1, -1, None), (None, 2, None),
+                                            ("1", 2, None), (True, 2, None), (2, False, None),
+                                            (float("nan"), 2, None), (2, float("inf"), None)):
+            with self.subTest(completed=completed, total=total):
+                actual = execution.Progress.percent(completed, total)
+                if expected is None:
+                    self.assertIsNone(actual)
+                else:
+                    self.assertAlmostEqual(actual, expected)
+
+    def test_shorter_refresh_erases_tail_without_extra_newline(self):
+        stream = io.StringIO()
+        progress = execution.Progress(60, stream)
+        progress.update({"phase": "coverage", "replayed": 100, "total": 100})
+        progress.update({"phase": "coverage", "replayed": 0, "total": 100})
+        progress.finish()
+        self.assertEqual(stream.getvalue(), "\r[bench] coverage 100/100\r[bench] coverage 0/100  \n")
+
+    def test_missing_or_unreadable_progress_preserves_last_display(self):
+        stream = io.StringIO()
+        progress = execution.Progress(60, stream)
+        progress.update({"phase": "coverage", "replayed": 1, "total": 4})
+        before = stream.getvalue()
+        for state in ({"phase": "coverage"}, {"phase": "coverage", "replayed": 1, "total": 0},
+                      {"phase": "coverage", "replayed": -1, "total": 4},
+                      {"phase": "coverage", "replayed": True, "total": 4},
+                      {"phase": "coverage", "replayed": 2.5, "total": 4},
+                      {"phase": "coverage", "replayed": 2, "total": "4"},
+                      {"phase": "coverage", "replayed": float("nan"), "total": 4},
+                      {}, [], None, {"phase": []}):
+            progress.update(state)
+        path = mock.Mock()
+        for error in (FileNotFoundError(), PermissionError(), UnicodeError()):
+            path.read_text.side_effect = error
+            progress.read(path)
+        path.read_text.side_effect = None
+        path.read_text.return_value = "{incomplete"
+        progress.read(path)
+        self.assertEqual(stream.getvalue(), before)
+        path.read_text.return_value = '{"phase": "coverage", "replayed": 2, "total": 4}'
+        progress.read(path)
+        self.assertTrue(stream.getvalue().endswith("\r[bench] coverage 2/4"))
+
+    def test_unavailable_new_stage_never_reuses_previous_stage_percentage(self):
+        stream = io.StringIO()
+        progress = execution.Progress(60, stream)
+        progress.update({"phase": "fuzzing", "seconds": 60})
+        progress.update({"phase": "coverage"})
+        progress.finish()
+        self.assertEqual(stream.getvalue(), "\r[bench] fuzzing 100.0% ETA 00:00:00\n\r[bench] coverage\n")
+
+
 class HostTests(unittest.TestCase):
+    def run_snapshots(self, root, snapshots, status="PASS", target="live555", final_state=None):
+        output = root / target
+        attach = mock.Mock(returncode=0)
+        frames = iter(snapshots)
+
+        def poll():
+            state = next(frames, None)
+            if state is None:
+                if final_state is not None:
+                    (output / "state.json").write_text(json.dumps(final_state))
+                return 0
+            if isinstance(state, BaseException):
+                raise state
+            (output / "state.json").write_text(state if isinstance(state, str) else json.dumps(state))
+            return None
+
+        attach.poll.side_effect = poll
+
+        def command(argv, log, **unused):
+            if argv[1:3] == ["image", "ls"]:
+                return "sha256:fixture"
+            if argv[1:3] == ["image", "inspect"]:
+                return json.dumps([{"Id": "sha256:fixture"}])
+            if argv[1] == "run":
+                return json.dumps({"api": 1, "metadata": {}})
+            if argv[1] == "create":
+                execution.write_json(output / "container-result.json",
+                                     {"status": status, **({"reason": "fixture failure"} if status == "FAIL" else {})})
+                return "fixture-container"
+            if argv[1] == "inspect":
+                return "false" if "{{.State.Running}}" in argv else json.dumps({"ExitCode": 0})
+            return "29.10.1"
+
+        stream = io.StringIO()
+        settings = config.load(target)
+        with mock.patch.object(execution, "load", return_value=settings), \
+                mock.patch.object(execution.shutil, "which", return_value="/usr/bin/docker"), \
+                mock.patch.object(execution, "command", side_effect=command), \
+                mock.patch.object(execution.subprocess, "Popen", return_value=attach), \
+                mock.patch.object(execution.time, "sleep") as sleep, \
+                contextlib.redirect_stdout(stream):
+            code = execution.run(target, 60, output=output, root=root)
+        self.assertTrue(all(call == mock.call(.5) for call in sleep.call_args_list))
+        self.assertTrue(json.loads((output / "result.json").read_text())["container_removed"])
+        return code, stream.getvalue()
+
+    def test_polling_formats_snapshots_and_reads_terminal_state(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            code, text = self.run_snapshots(Path(temporary), [
+                "{incomplete", [], {"phase": "startup"}, {"phase": "startup"},
+                {"phase": "startup", "started_instances": 0, "instances": 3},
+                {"phase": "startup", "started_instances": 2, "instances": 3},
+                {"phase": "startup"},
+                {"phase": "fuzzing", "seconds": 15}, {"phase": "fuzzing", "seconds": 15.001},
+                "{temporarily unreadable", {"phase": "coverage", "replayed": 0, "total": 2},
+                {"phase": "coverage", "replayed": 1, "total": 2}],
+                final_state={"phase": "finished", "status": "PASS"})
+        self.assertEqual(code, 0)
+        self.assertIn("results:", text)
+        self.assertIn("\r[bench] starting container\n\r[bench] startup"
+                      "\r[bench] startup 0/3\r[bench] startup 2/3\n"
+                      "\r[bench] fuzzing 25.0% ETA 00:00:45\n\r[bench] coverage 0/2"
+                      "\r[bench] coverage 1/2\n\r[bench] finished\n[bench] PASS:", text)
+        self.assertNotIn("100.0%", text)
+
+    def test_failed_and_interrupted_runs_end_line_without_completing_progress(self):
+        for interrupted in (False, True):
+            with self.subTest(interrupted=interrupted), tempfile.TemporaryDirectory() as temporary:
+                snapshots = [{"phase": "fuzzing", "seconds": 12}]
+                if interrupted:
+                    snapshots.append(KeyboardInterrupt())
+                code, text = self.run_snapshots(Path(temporary), snapshots, status="FAIL")
+                self.assertEqual(code, 1)
+                self.assertIn("\r[bench] fuzzing 20.0% ETA 00:00:48\n[bench] FAIL:", text)
+                self.assertIn("Interrupted by user" if interrupted else "fixture failure", text)
+                self.assertNotIn("100.0%", text)
+
+    def test_consecutive_targets_start_with_fresh_progress(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            for target in ("live555", "openssl"):
+                code, text = self.run_snapshots(Path(temporary), [
+                    {"phase": "fuzzing", "seconds": 0},
+                    {"phase": "coverage", "replayed": 1, "total": 2}], target=target)
+                self.assertEqual(code, 0)
+                self.assertIn("\r[bench] starting container\n\r[bench] fuzzing 0.0% ETA 00:01:00\n", text)
+                self.assertIn("\r[bench] coverage 1/2\n[bench] PASS:", text)
+
     def test_missing_image_does_not_create_container_or_automatically_rebuild(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
