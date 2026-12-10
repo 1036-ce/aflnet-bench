@@ -1887,23 +1887,24 @@ unsigned int* extract_response_codes_dtls12(unsigned char* buf, unsigned int buf
 
   while (byte_count < buf_size) {
     // a DTLS 1.2 record has a 13 bytes header, followed by the contained message
-    if ( (buf_size - byte_count > 13) &&
+    if ( (buf_size - byte_count >= 13) &&
     (buf[byte_count] >= CCS_CONTENT_TYPE && buf[byte_count] <= HEARTBEAT_CONTENT_TYPE)  &&
     (memcmp(&buf[byte_count+1], dtls12_version, 2) == 0)) {
       unsigned char content_type = buf[byte_count];
       unsigned char message_type;
       u32 record_length = read_bytes_to_uint32(buf, byte_count+11, 2);
+      int truncated = (record_length > buf_size - byte_count - 13);
 
       // the record length exceeds buffer boundaries (not expected)
-      if (buf_size - byte_count - 13 - record_length < 0) {
+      if (truncated) {
         message_type = MALFORMED_MESSAGE_TYPE;
       }
       else {
         switch(content_type) {
           case HS_CONTENT_TYPE: ;
-            unsigned char hs_msg_type = buf[byte_count+13];
             // the minimum size of a correct DTLS 1.2 handshake message is 12 bytes comprising fragment header fields
             if (record_length >= 12) {
+              unsigned char hs_msg_type = buf[byte_count+13];
               u32 frag_length = read_bytes_to_uint32(buf, byte_count+22, 3);
               // we can check if the handshake record is encrypted by subtracting fragment length from record length
               // which should yield 12 if the fragment is not encrypted
@@ -1981,7 +1982,7 @@ unsigned int* extract_response_codes_dtls12(unsigned char* buf, unsigned int buf
       state_count++;
       state_sequence = (unsigned int *)ck_realloc(state_sequence, state_count * sizeof(unsigned int));
       state_sequence[state_count - 1] = status_code;
-      byte_count += record_length;
+      byte_count = truncated ? buf_size : (byte_count + 13 + record_length);
     } else {
       // we shouldn't really be reaching this code
       byte_count ++;

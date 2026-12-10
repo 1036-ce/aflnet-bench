@@ -90,9 +90,11 @@ int __wrap_main(int argc, char **argv, char **envp) {
     if (getpgrp() != getpid() && setpgid(0, 0) != 0) infrastructure_failure();
   }
   if (target) {
+    pid_t reset_parent = getpid();
     pid_t pid = fork();
     int status;
     if (pid == 0) {
+      if (prctl(PR_SET_PDEATHSIG, SIGTERM) != 0 || getppid() != reset_parent) _exit(123);
       execl("/usr/bin/python3", "python3", "/opt/aflnet/bench/common/adapter.py",
             "reset", target, (char *)NULL);
       _exit(123);

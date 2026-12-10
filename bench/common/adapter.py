@@ -1,6 +1,7 @@
 """Private target state and sidecars; no host paths or process-name cleanup."""
 
 import ctypes
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -76,20 +77,22 @@ def reset(target, *, iteration=False):
         retire_exim_iteration()
     # Called in the target child before main, after the AFL forkserver forks.
     # Never reset state under a running server or remove archived queue files.
-    for name in ("ftpshare", "spool", "db", "ACME_STORE"):
-        path = STATE / name
-        if path.is_symlink():
-            raise RuntimeError(f"Refusing to reset a symlink: {path}")
-        if path.exists():
-            shutil.rmtree(path)
-        path.mkdir(mode=0o777)
-        path.chmod(0o777)
-    for name in ("input", "msglog", "db", "log"):
-        path = STATE / "spool" / name
-        path.mkdir(mode=0o777)
-        path.chmod(0o777)
-    for name in ("proftpd.scoreboard", "proftpd.scoreboard.lck", "proftpd.pid", "bftpdutmp", "exim.pid"):
-        (STATE / name).unlink(missing_ok=True)
+    with (STATE / ".reset.lock").open("a+b") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        for name in ("ftpshare", "spool", "db", "ACME_STORE"):
+            path = STATE / name
+            if path.is_symlink():
+                raise RuntimeError(f"Refusing to reset a symlink: {path}")
+            if path.exists():
+                shutil.rmtree(path)
+            path.mkdir(mode=0o777)
+            path.chmod(0o777)
+        for name in ("input", "msglog", "db", "log"):
+            path = STATE / "spool" / name
+            path.mkdir(mode=0o777)
+            path.chmod(0o777)
+        for name in ("proftpd.scoreboard", "proftpd.scoreboard.lck", "proftpd.pid", "bftpdutmp", "exim.pid"):
+            (STATE / name).unlink(missing_ok=True)
 
 
 def write(name, content):
