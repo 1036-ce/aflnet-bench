@@ -2,12 +2,12 @@
 desc = "AFLNet multi-instance forked-daapd HTTP experiment"
 instances = 3
 # Spread namespace/sidecar/service cold starts across instances.
-launch_interval_seconds = 5
-afl_fuzz_args = ["-i","{input_dir}","-N","tcp://127.0.0.1/3689","-P","HTTP","-D","1000000","-t","5000+","-m","none", "-q", "3", "-s", "3", "-E", "-K"]
+launch_interval_seconds = 3
+afl_fuzz_args = ["-i","{input_dir}","-N","tcp://127.0.0.1/3689","-P","HTTP","-D","2000000","-t","30000+","-m","none", "-q", "3", "-s", "3", "-E", "-K", "-W", "200", "-w", "10000"]
 target = "/opt/forked-daapd-builds/fuzz/source/src/forked-daapd"
-target_args = ["-d","0","-c","/opt/aflnet-state/forked-daapd.conf","-P","/opt/aflnet-state/forked-daapd.pid","-w","/opt/forked-daapd-builds/fuzz/source/htdocs","-f"]
+target_args = ["-d","3","-c","/opt/aflnet-state/forked-daapd.conf","-P","/opt/aflnet-state/forked-daapd.pid","-w","/opt/forked-daapd-builds/fuzz/source/htdocs","-f"]
 workdir = "{run_dir}"
-startup_timeout_seconds = 180
+startup_timeout_seconds = 360
 shutdown_timeout_seconds = 20
 stalled_timeout_seconds = 20
 
