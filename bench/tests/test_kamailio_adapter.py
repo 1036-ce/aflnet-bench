@@ -13,12 +13,14 @@ from bench.tests.profuzzbench_reference import REFERENCE
 
 
 class KamailioConfigTests(unittest.TestCase):
-    def test_endpoint_and_timing_match_original_profuzzbench(self):
+    def test_endpoint_and_timing_match_benchmark_configuration(self):
         expected = REFERENCE["targets"]["kamailio"]["fuzz"]
         options, unused = getopt.getopt(config.load("kamailio")["bench"]["afl_fuzz_args"], "i:N:P:l:D:t:m:q:s:EKR")
         selected = dict(options)
-        for option in ("-t", "-D", "-l"):
+        for option in ("-t", "-l"):
             self.assertEqual(selected[option], expected[option])
+        # This benchmark intentionally overrides the original ProfuzzBench delay.
+        self.assertEqual(selected["-D"], "100000")
         corpus = (config.ROOT / "bench/kamailio/corpus/sip-1.raw").read_bytes()
         via = re.search(rb'Via: SIP/2.0/UDP 127\.0\.0\.1:([0-9]+)', corpus)
         self.assertEqual(selected["-l"], via[1].decode())

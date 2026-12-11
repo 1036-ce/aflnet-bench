@@ -26,3 +26,6 @@ afl-llvm-rt.o
 target/
 __pycache__/
 *.pyc
+
+docs/
+GLOSSARY.md

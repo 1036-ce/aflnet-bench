@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build pinned ProFuzzBench target images and run AFLNet with gcov replay."""
+"""Build target images, run AFLNet with gcov replay, and deduplicate recorded seeds."""
 
 import argparse
 from concurrent.futures import as_completed, ThreadPoolExecutor, wait
@@ -9,6 +9,7 @@ import sys
 import threading
 
 from bench.common.config import ConfigError, ROOT, SUPPORTED_TARGETS, image_name, load
+from bench.common import interesting_seeds
 from bench.common.execution import new_output, run
 from bench.common.images import Blocked, rebuild
 from bench.common.preflight import inspect
@@ -81,6 +82,21 @@ def rebuild_all(targets, tag, jobs, output):
         row["status"] == "BLOCKED" for row in rows.values()) else 0
 
 
+def dedup(directory, resume=False, output=None):
+    try:
+        code = interesting_seeds.run(directory, resume=resume, output_root=output)
+        print(f"[dedup] exit: {code}", flush=True)
+        return code
+    except interesting_seeds.SelectionBlocked as error:
+        print(f"[dedup] BLOCKED: {error}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        return 130
+    except (OSError, ValueError, RuntimeError) as error:
+        print(f"[dedup] FAIL: {error}", file=sys.stderr)
+        return 1
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     tasks = parser.add_subparsers(dest="task", required=True)
@@ -98,8 +114,14 @@ def main(argv=None):
     bench.add_argument("--tag", default="latest")
     bench.add_argument("--instances", type=int)
     bench.add_argument("--output")
+    seeds = tasks.add_parser("dedup", help="Select seeds with AFLNet admission and calibration rules from a completed run")
+    seeds.add_argument("directory", help="Directory containing request.json, result.json and catalog; any name or location")
+    seeds.add_argument("--resume", action="store_true", help="Continue unfinished observations from a compatible checkpoint")
+    seeds.add_argument("--output", help="Output root for selected seeds and analysis (default: <directory>/catalog)")
     args = parser.parse_args(argv)
     try:
+        if args.task == "dedup":
+            return dedup(args.directory, args.resume, args.output)
         if args.task == "rebuild" and args.jobs is not None:
             if args.target != "all" or args.jobs <= 0:
                 raise ConfigError("--jobs must be positive and is only supported for rebuild all")
