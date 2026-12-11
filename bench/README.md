@@ -71,22 +71,28 @@ AFLNET_TEST_DOCKER_CONTEXT=1 python3 -m unittest bench.tests.test_docker_context
 
 ## AFLNet 离线选种
 
-命令仅接受完整实验内容目录及两个可选参数：
+命令接受完整实验内容目录及三个可选参数：
 
 ```bash
-python3 aflnet_bench.py dedup <directory> [--resume] [--output DIR]
+python3 aflnet_bench.py dedup <directory> [--resume] [--output DIR] [--tag TAG]
 
 python3 aflnet_bench.py dedup target/bench/live555/<run-id>
 python3 aflnet_bench.py dedup target/bench/live555/<run-id> --resume
 # 目录可以是任意名称、任意位置的完整实验副本，支持文件硬链接
 python3 aflnet_bench.py dedup /data/copied-experiment --output target/selection/live555
+# 原镜像不在当前主机时，使用指定 tag 的本地镜像创建回放容器
+python3 aflnet_bench.py dedup /data/copied-bftpd --tag zsq
 ```
 
-`directory` 必须包含 `request.json`、`result.json`、`catalog/manifest.json` 和 `catalog/sequences/`。实验必须已结束，状态允许为 FAIL；原始本地镜像必须存在。目录名称和所在层级不参与实验识别，目标、镜像及运行配置均来自其中的元数据，不读取当前 `bench/<target>/config.toml` 覆盖历史设置。
+`directory` 必须包含 `request.json`、`result.json`、`catalog/manifest.json` 和 `catalog/sequences/`。实验必须已结束，状态允许为 FAIL。目录名称和所在层级不参与实验识别，目标和运行配置均来自其中的元数据，不读取当前 `bench/<target>/config.toml` 覆盖历史设置。
 
 `--resume` 显式恢复已有兼容分析，仅继续未完成观测。`--output` 指定输出根目录，默认 `<directory>/catalog`，其下创建 `unique_interesting_seed/` 和 `interesting_seed_analysis/`。基础超时始终来自原实验 `-t`，无需额外参数或 TOML 字段。
 
-工具复用 `result.json` 固定 `image_id` 的 fuzz 构建和原镜像的重放代码。不会拉取、重建或替换镜像；首次启动工作容器时，用镜像自带的 C 编译器给其原始重放代码增加发送统计及源端口绑定，目标二进制不变。重放使用原 AFLNet 的 `-l` 源端口与 `-W/-w` 网络等待参数。仅支持普通插桩队列，拒绝 `-n/-C/-Q`。同时校验原镜像的保存、校准、计数分类、哈希实现及校准常量。
+工具始终创建独立回放容器，不依赖原实验容器存在。优先使用 `result.json` 记录的原镜像 ID；原镜像不存在时，使用本地 `aflnet-<target>:<tag>`，`--tag` 默认 `latest`，与 `bench` 的镜像命名一致。解析 tag 后固定其具体镜像 ID，后续探测和回放均使用该 ID；本地也没有对应 tag 时，报错并给出 `rebuild <target> --tag <tag>` 命令。Docker 连接故障、已有原镜像的校验失败不会触发替换。
+
+选中的镜像必须具备匹配的目标及二进制路径、与自身构建元数据一致的 fuzz 二进制和受支持的 AFLNet 反馈语义。原镜像还需匹配 run 记录的源码及二进制校验和；替换镜像允许源码和二进制校验和不同，其结果属于在替换镜像上的重新观测。报告记录 `original_image_id`、实际 `image_id`、`image_source`（`original`/`fallback`）、替换标签及实际镜像的源码、二进制校验和；原 run 元数据保持原样。
+
+工具不会自动拉取或重建镜像。首次启动工作容器时，用所选镜像自带的 C 编译器给其重放代码增加发送统计及源端口绑定，目标二进制不变。重放使用原 AFLNet 的 `-l` 源端口与 `-W/-w` 网络等待参数。仅支持普通插桩队列，拒绝 `-n/-C/-Q`。同时校验镜像的保存、校准、计数分类、哈希实现及校准常量。
 
 执行预算默认取原 `-t`，以毫秒计算：初始校准和候选首次判定使用原值；已接纳候选的校准使用 `max(t + 50, floor(t × 125 / 100))`。目标启动后的等待、`-D` 延迟、消息发送及目标退出共用该预算；容器启动和故障清理仍有独立期限。`5000+` 的 `+` 保留为初始超时跳过策略，未带 `+` 的初始超时停止分析；初始崩溃只有原环境含 `AFL_SKIP_CRASHES` 才跳过，无插桩反馈停止分析。全部初始种子被跳过也停止。恢复工具断点不会触发 AFLNet 恢复实验时的额外超时放宽。
 
@@ -109,7 +115,7 @@ python3 aflnet_bench.py dedup /data/copied-experiment --output target/selection/
 
 报告的 `selected` 仅统计筛选出的候选，`initial_copied` 统计已复制的初始种子，`output_total` 为输出文件总数；每条记录的 `output_included` 表明是否进入输出。仅有初始种子而没有新增候选时，输出仍包含初始种子。
 
-默认拒绝覆盖已有输出。续跑必须传相同设置，输入、目录路径、原镜像、配置、时限、工具代码和规则必须一致；只继续未完成观测，已提交判定和校准轮次不重新回放，已完成失败不自动重试。当前规则为版本 4，原只诊断的版本 2/3 及 gcov checkpoint 均不兼容；用 `--output` 保留旧分析并另开一份。原始种子、request/result、manifest 和原覆盖产物保持原样，硬链接副本也只读取输入。
+默认拒绝覆盖已有输出。续跑必须传相同设置，输入、目录路径、原镜像记录、实际回放镜像 ID、配置、时限、工具代码和规则必须一致；tag 改指其他镜像或实际镜像选择改变时拒绝续跑。只继续未完成观测，已提交判定和校准轮次不重新回放，已完成失败不自动重试。当前规则为版本 4，原只诊断的版本 2/3 及 gcov checkpoint 均不兼容；用 `--output` 保留旧分析并另开一份。原始种子、request/result、manifest 和原覆盖产物保持原样，硬链接副本也只读取输入。
 
 返回码：`0` 正常完成（选中集合可以为空）；`1` 判定或校准失败、基线不完整或处理中断故障；`2` 输入、镜像、兼容性或续跑条件阻塞；`130` 用户中断并保存进度。验收目标是相同反馈序列下，普通队列保留及校准的判定和状态更新与原 C 实现一致；不复刻变异、调度及运行时长统计。离线观测不能恢复历史反馈序列，不保证保留原单实例的全部候选，也不证明完整执行路径唯一。
 

@@ -159,6 +159,7 @@ def probe():
         raise ValueError("Image lacks original replay objects or a C compiler")
     return {"target": target, "context_sha256": metadata["context_sha256"],
             "binary": product, "binary_sha256": sha(data), "map_size": 1 << power,
+            "build_binary_sha256": metadata["target_builds"]["variants"]["fuzz"]["sha256"],
             "semantics_sha256": semantics_sha256((source / "afl-fuzz.c").read_text(),
                 (source / "config.h").read_text(), (source / "hash.h").read_text()),
             "hash_arch": platform.machine() + "-" + sys.byteorder,

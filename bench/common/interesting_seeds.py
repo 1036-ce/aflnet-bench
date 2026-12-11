@@ -19,7 +19,7 @@ import time
 import uuid
 
 from .catalog import messages
-from .config import ROOT, SUPPORTED_TARGETS, validate
+from .config import ROOT, SUPPORTED_TARGETS, image_name, validate
 from .seed_feedback import Calibration, has_new_bits, semantics_sha256, timeout_ms, validate_bitmap
 from .state import write_json
 
@@ -64,7 +64,7 @@ def bounded_seed(path):
     return data
 
 
-def load_context(directory, output_root=None):
+def load_context(directory, output_root=None, tag="latest"):
     run = Path(directory).resolve()
     try:
         request, result = read_json(run / "request.json"), read_json(run / "result.json")
@@ -77,6 +77,7 @@ def load_context(directory, output_root=None):
         target = request["target"]
         if target not in SUPPORTED_TARGETS:
             raise ValueError("Unsupported target")
+        fallback_image = image_name(target, tag)
         config = copy.deepcopy(validate(request["config"]))
         if result.get("config") != config:
             raise ValueError("Request and result configurations disagree")
@@ -125,6 +126,7 @@ def load_context(directory, output_root=None):
     except (OSError, ValueError, KeyError, TypeError, OverflowError) as error:
         raise SelectionBlocked(str(error)) from error
     return {"run": run, "output_root": destination, "target": target, "image_id": image,
+            "original_image_id": image, "image_source": "original", "fallback_image": fallback_image,
             "config": config, "metadata": metadata, "manifest": manifest, "known": known,
             "timeout": budget_seconds, "timeout_ms": budget_ms,
             "skip_initial_timeouts": original_timeout.endswith("+"),
@@ -187,6 +189,7 @@ def identity(context, seeds):
     return {"rule_version": RULE_VERSION, "code": code, "run": str(context["run"]),
             "output_root": str(context["output_root"]), "target": context["target"],
             "image_id": context["image_id"], "config": context["config"],
+            "original_image_id": context["original_image_id"], "image_source": context["image_source"],
             "capabilities": context["capabilities"], "timeout": context["timeout"],
             "manifest": context["manifest"], "seeds": seeds}
 
@@ -238,31 +241,58 @@ class DockerBackend:
     def mounts():
         return ["--mount", f"type=bind,src={MODULES},dst=/opt/seed-tool,readonly"]
 
+    def select_image(self, context, log):
+        # Listing IDs distinguishes a missing image from a Docker failure.
+        # Include untagged/intermediate images: an existing original ID wins.
+        images = self.execute(["docker", "image", "ls", "--all", "--quiet", "--no-trunc"], capture=True, log=log)
+        original = context["original_image_id"]
+        if original in images.splitlines():
+            context.update(image_id=original, image_source="original")
+            return
+        reference = context["fallback_image"]
+        try:
+            details = json.loads(self.execute(["docker", "image", "inspect", reference], capture=True, log=log))[0]
+        except subprocess.CalledProcessError as error:
+            raise ValueError(f"Original image {original} is missing and {reference} is unavailable; "
+                             f"run aflnet_bench.py rebuild {context['target']} --tag {reference.rsplit(':', 1)[1]}") from error
+        image = details["Id"]
+        if not isinstance(image, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
+            raise ValueError("Fallback image has no immutable ID")
+        context.update(image_id=image, image_source="original" if image == original else "fallback")
+
     def preflight(self, context):
         if shutil.which("docker") is None:
             raise SelectionBlocked("Docker CLI is missing")
         with tempfile.TemporaryFile(mode="w+") as log:
             try:
+                self.select_image(context, log)
                 caps = json.loads(self.execute(["docker", "run", "--rm", "--pull=never", "--network=none",
                     *self.mounts(), context["image_id"], "python3", "/opt/seed-tool/seed_worker.py", "--probe"], capture=True, log=log))
-                if caps["target"] != context["target"] or caps["context_sha256"] != context["metadata"]["context_sha256"] or caps["binary"] != context["config"]["bench"]["target"]:
-                    raise ValueError("Run and original image provenance disagree")
+                if caps["target"] != context["target"] or caps["binary"] != context["config"]["bench"]["target"]:
+                    raise ValueError("Selected image target/binary disagrees with the recorded run")
+                if not isinstance(caps["context_sha256"], str) or not SHA.fullmatch(caps["context_sha256"]):
+                    raise ValueError("Selected image provenance is missing")
+                if caps["binary_sha256"] != caps["build_binary_sha256"]:
+                    raise ValueError("Selected fuzz binary disagrees with its image build metadata")
                 expected = semantics_sha256((ROOT / "afl-fuzz.c").read_text(),
                                            (ROOT / "config.h").read_text(), (ROOT / "hash.h").read_text())
                 if caps["semantics_sha256"] != expected or caps["hash_arch"] != "x86_64-little":
                     raise ValueError("Image AFL feedback/calibration/hash semantics are unsupported")
-                product = context["metadata"]["target_builds"]["variants"]["fuzz"]
-                if caps["binary_sha256"] != product["sha256"]:
-                    raise ValueError("Original fuzz binary checksum mismatch")
-                if context["container_id"] and not context["container_removed"]:
+                if context["image_source"] == "original":
+                    product = context["metadata"]["target_builds"]["variants"]["fuzz"]
+                    if caps["context_sha256"] != context["metadata"]["context_sha256"] or caps["binary_sha256"] != product["sha256"]:
+                        raise ValueError("Run and original image provenance disagree")
+                if context["image_source"] == "original" and context["container_id"] and not context["container_removed"]:
                     running = self.execute(["docker", "ps", "--quiet", "--filter", f"id={context['container_id']}"], capture=True, log=log)
                     if running.strip():
                         raise ValueError("Original benchmark container is still running")
+                if context["image_source"] == "fallback":
+                    print(f"[dedup] original image missing; using {context['fallback_image']} ({context['image_id']})", flush=True)
                 return caps
             except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
                 log.seek(0)
                 detail = log.read().strip().splitlines()
-                raise SelectionBlocked(f"Original image unavailable/incompatible: {error}; {detail[-1] if detail else ''}") from error
+                raise SelectionBlocked(f"Replay image unavailable/incompatible: {error}; {detail[-1] if detail else ''}") from error
 
     def owner(self):
         return signature({"run": str(self.context["run"]), "analysis": str(self.analysis), "fingerprint": self.fingerprint})
@@ -587,6 +617,10 @@ class Selection:
         report = {"rule_version": RULE_VERSION, "criterion": "AFLNet normal queue admission and calibrate_case",
             "fingerprint": self.fingerprint, "status": self.state["status"], "reason": self.state.get("reason"),
             "run": str(self.context["run"]), "target": self.context["target"], "image_id": self.context["image_id"],
+            "original_image_id": self.context["original_image_id"], "image_source": self.context["image_source"],
+            "fallback_image": self.context["fallback_image"] if self.context["image_source"] == "fallback" else None,
+            "image_context_sha256": self.context["capabilities"].get("context_sha256"),
+            "image_binary_sha256": self.context["capabilities"].get("binary_sha256"),
             "started_at": self.state["started_at"], "updated_at": now(), "map_size": self.size,
             "timeout_seconds": self.context["timeout"], "fast_cal": self.fast_cal,
             "candidate_calibration_timeout_seconds": timeout_ms(self.context["timeout_ms"], False) / 1000,
@@ -695,8 +729,8 @@ class Selection:
         return code
 
 
-def run(directory, resume=False, output_root=None, backend=None):
-    context = load_context(directory, output_root)
+def run(directory, resume=False, output_root=None, backend=None, tag="latest"):
+    context = load_context(directory, output_root, tag)
     try:
         seeds = scan_seeds(context)
     except OSError as error:

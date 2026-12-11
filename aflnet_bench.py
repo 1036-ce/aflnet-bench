@@ -82,9 +82,9 @@ def rebuild_all(targets, tag, jobs, output):
         row["status"] == "BLOCKED" for row in rows.values()) else 0
 
 
-def dedup(directory, resume=False, output=None):
+def dedup(directory, resume=False, output=None, tag="latest"):
     try:
-        code = interesting_seeds.run(directory, resume=resume, output_root=output)
+        code = interesting_seeds.run(directory, resume=resume, output_root=output, tag=tag)
         print(f"[dedup] exit: {code}", flush=True)
         return code
     except interesting_seeds.SelectionBlocked as error:
@@ -118,10 +118,11 @@ def main(argv=None):
     seeds.add_argument("directory", help="Directory containing request.json, result.json and catalog; any name or location")
     seeds.add_argument("--resume", action="store_true", help="Continue unfinished observations from a compatible checkpoint")
     seeds.add_argument("--output", help="Output root for selected seeds and analysis (default: <directory>/catalog)")
+    seeds.add_argument("--tag", default="latest", help="Local aflnet-<target> image tag used if the original image is missing (default: latest)")
     args = parser.parse_args(argv)
     try:
         if args.task == "dedup":
-            return dedup(args.directory, args.resume, args.output)
+            return dedup(args.directory, args.resume, args.output, args.tag)
         if args.task == "rebuild" and args.jobs is not None:
             if args.target != "all" or args.jobs <= 0:
                 raise ConfigError("--jobs must be positive and is only supported for rebuild all")

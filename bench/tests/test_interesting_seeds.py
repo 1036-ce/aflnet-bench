@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import struct
 import tempfile
 import unittest
@@ -169,22 +170,34 @@ class DedupCommandTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             return aflnet_bench.main(["dedup", *map(str, argv)])
 
-    def test_dispatch_uses_only_directory_resume_and_output_and_preserves_exit_codes(self):
+    def test_dispatch_uses_directory_resume_output_and_tag_and_preserves_exit_codes(self):
         for code in (0, 1, 2, 130):
             with self.subTest(code=code), mock.patch.object(select, "run", return_value=code) as run, \
                     mock.patch.object(aflnet_bench, "load", side_effect=AssertionError("current config used")), \
                     mock.patch.object(aflnet_bench, "image_name", side_effect=AssertionError("tag used")):
                 self.assertEqual(self.invoke(["all", "--resume", "--output", "chosen-output"]), code)
-                run.assert_called_once_with("all", resume=True, output_root="chosen-output")
+                run.assert_called_once_with("all", resume=True, output_root="chosen-output", tag="latest")
+
+    def test_explicit_fallback_tag_is_forwarded(self):
+        with mock.patch.object(select, "run", return_value=0) as run:
+            self.assertEqual(self.invoke(["folder", "--tag", "zsq"]), 0)
+            run.assert_called_once_with("folder", resume=False, output_root=None, tag="zsq")
 
     def test_removed_options_and_missing_directory_are_parser_errors(self):
         for argv in ([], ["folder", "--timeout", "1"], ["folder", "--output-root", "out"],
-                     ["folder", "--tag", "latest"], ["folder", "--instances", "3"]):
+                     ["folder", "--instances", "3"]):
             with self.subTest(argv=argv), mock.patch.object(select, "run") as run:
                 with self.assertRaises(SystemExit) as caught:
                     self.invoke(argv)
                 self.assertEqual(caught.exception.code, 2)
                 run.assert_not_called()
+
+    def test_invalid_fallback_tag_blocks_before_docker(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            f = Fixture(Path(temporary))
+            with mock.patch.object(select, "DockerBackend") as backend:
+                self.assertEqual(self.invoke([f.root, "--tag", "../bad"]), 2)
+                backend.assert_not_called()
 
     def test_blocked_execution_failure_and_interrupt_keep_distinct_exit_codes(self):
         for error, code in ((select.SelectionBlocked("invalid metadata"), 2), (OSError("disk error"), 1),
@@ -578,6 +591,138 @@ class SelectionTests(unittest.TestCase):
             self.assertEqual(f.run(resumed, resume=True), 0)
             self.assertEqual(resumed.calls[0], (f.hashes["candidate"], "calibration-1"))
             self.assertEqual(len(resumed.calls), 8)
+
+
+class ReplayImageTests(unittest.TestCase):
+    def prepare(self, root, tag="latest"):
+        f = Fixture(root)
+        f.result["image_metadata"]["target_builds"] = {"variants": {"fuzz": {"sha256": "c" * 64}}}
+        f.save()
+        context = select.load_context(root, tag=tag)
+        caps = {"target": "bftpd", "context_sha256": "b" * 64,
+                "binary": context["config"]["bench"]["target"], "binary_sha256": "c" * 64,
+                "build_binary_sha256": "c" * 64, "map_size": 64,
+                "semantics_sha256": select.semantics_sha256(*[(config.ROOT / name).read_text()
+                    for name in ("afl-fuzz.c", "config.h", "hash.h")]), "hash_arch": "x86_64-little"}
+        return f, context, caps
+
+    def execute(self, context, caps, calls, original_available, fallback_id="sha256:" + "d" * 64):
+        def command(argv, **kwargs):
+            calls.append(argv)
+            if argv[:3] == ["docker", "image", "ls"]:
+                return context["original_image_id"] + "\n" if original_available else ""
+            if argv[:3] == ["docker", "image", "inspect"]:
+                self.assertEqual(argv[3], context["fallback_image"])
+                if fallback_id is None:
+                    raise subprocess.CalledProcessError(1, argv)
+                return json.dumps([{"Id": fallback_id}])
+            if argv[:2] == ["docker", "run"]:
+                self.assertIn(context["image_id"], argv)
+                self.assertIn("--pull=never", argv)
+                return json.dumps(caps)
+            if argv[:2] == ["docker", "ps"]:
+                return ""  # Original container has been removed.
+            raise AssertionError(f"Unexpected command: {argv}")
+        return command
+
+    def test_existing_original_image_works_without_original_container(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            f, context, caps = self.prepare(Path(temporary), tag="unused-tag")
+            context.update(container_id="f" * 64, container_removed=False)
+            backend, calls = select.DockerBackend(), []
+            with mock.patch.object(select.shutil, "which", return_value="docker"), \
+                    mock.patch.object(backend, "execute", self.execute(context, caps, calls, True)):
+                self.assertEqual(backend.preflight(context), caps)
+            self.assertEqual(context["image_source"], "original")
+            self.assertEqual(context["image_id"], f.result["image_id"])
+            self.assertFalse(any(c[:3] == ["docker", "image", "inspect"] for c in calls))
+            self.assertTrue(any(c[:2] == ["docker", "ps"] for c in calls))
+
+    def test_missing_original_uses_requested_tag_and_pins_its_image_id(self):
+        for tag in ("latest", "zsq"):
+            with self.subTest(tag=tag), tempfile.TemporaryDirectory() as temporary:
+                f, context, caps = self.prepare(Path(temporary), tag)
+                caps.update(context_sha256="e" * 64, binary_sha256="f" * 64, build_binary_sha256="f" * 64)
+                context.update(container_id="f" * 64, container_removed=False)
+                backend, calls = select.DockerBackend(), []
+                with mock.patch.object(select.shutil, "which", return_value="docker"), \
+                        mock.patch.object(backend, "execute", self.execute(context, caps, calls, False)), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(backend.preflight(context), caps)
+                self.assertIn(["docker", "image", "inspect", "aflnet-bftpd:" + tag], calls)
+                self.assertEqual(context["image_id"], "sha256:" + "d" * 64)
+                self.assertEqual(context["original_image_id"], f.result["image_id"])
+                self.assertEqual(context["image_source"], "fallback")
+                self.assertFalse(any(c[:2] == ["docker", "ps"] for c in calls))
+
+    def test_missing_fallback_image_reports_rebuild_command_before_output_creation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            f, context, caps = self.prepare(Path(temporary), "zsq")
+            backend, calls = select.DockerBackend(), []
+            with mock.patch.object(select.shutil, "which", return_value="docker"), \
+                    mock.patch.object(backend, "execute", self.execute(context, caps, calls, False, None)):
+                with self.assertRaisesRegex(select.SelectionBlocked, "rebuild bftpd --tag zsq"):
+                    f.run(backend, tag="zsq")
+            self.assertFalse((f.root / "catalog/interesting_seed_analysis").exists())
+            self.assertFalse(any(c[:2] == ["docker", "run"] for c in calls))
+
+    def test_docker_failure_does_not_trigger_fallback(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            _, context, _ = self.prepare(Path(temporary))
+            backend = select.DockerBackend()
+            with mock.patch.object(select.shutil, "which", return_value="docker"), \
+                    mock.patch.object(backend, "execute", side_effect=subprocess.CalledProcessError(1, ["docker", "image", "ls"])) as command:
+                with self.assertRaises(select.SelectionBlocked):
+                    backend.preflight(context)
+            self.assertEqual(command.call_count, 1)
+
+    def test_original_image_provenance_failure_does_not_trigger_fallback(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            _, context, caps = self.prepare(Path(temporary))
+            caps["context_sha256"] = "e" * 64
+            backend, calls = select.DockerBackend(), []
+            with mock.patch.object(select.shutil, "which", return_value="docker"), \
+                    mock.patch.object(backend, "execute", self.execute(context, caps, calls, True)):
+                with self.assertRaisesRegex(select.SelectionBlocked, "provenance disagree"):
+                    backend.preflight(context)
+            self.assertFalse(any(c[:3] == ["docker", "image", "inspect"] for c in calls))
+
+    def test_fallback_requires_correct_target_binary_metadata_and_afl_semantics(self):
+        for field, bad in (("target", "live555"), ("binary", "/wrong/binary"),
+                           ("build_binary_sha256", "f" * 64), ("context_sha256", "bad"),
+                           ("semantics_sha256", "e" * 64), ("hash_arch", "aarch64-little")):
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as temporary:
+                _, context, caps = self.prepare(Path(temporary))
+                caps[field] = bad
+                backend, calls = select.DockerBackend(), []
+                with mock.patch.object(select.shutil, "which", return_value="docker"), \
+                        mock.patch.object(backend, "execute", self.execute(context, caps, calls, False)):
+                    with self.assertRaises(select.SelectionBlocked):
+                        backend.preflight(context)
+
+    def test_retargeted_fallback_tag_cannot_resume_committed_observations(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            f = Fixture(Path(temporary))
+            backend = f.backend({"initial": [bitmap((0, 1))], "candidate": [bitmap((1, 1))]})
+            def preflight(context):
+                context.update(image_id="sha256:" + "d" * 64, image_source="fallback")
+                return {"map_size": 64}
+            with mock.patch.object(backend, "preflight", side_effect=preflight):
+                self.assertEqual(f.run(backend, tag="zsq"), 0)
+                self.assertEqual(f.run(backend, tag="zsq", resume=True), 0)
+            report = f.report()
+            self.assertEqual(report["image_source"], "fallback")
+            self.assertEqual(report["fallback_image"], "aflnet-bftpd:zsq")
+            self.assertEqual(report["original_image_id"], f.result["image_id"])
+            self.assertEqual(report["image_id"], "sha256:" + "d" * 64)
+            calls = len(backend.calls)
+            def changed(context):
+                context.update(image_id="sha256:" + "e" * 64, image_source="fallback")
+                return {"map_size": 64}
+            with mock.patch.object(backend, "preflight", side_effect=changed):
+                with self.assertRaisesRegex(select.SelectionBlocked, "incompatible"):
+                    f.run(backend, tag="zsq", resume=True)
+            self.assertEqual(len(backend.calls), calls)
 
 
 class DockerOwnershipTests(unittest.TestCase):
