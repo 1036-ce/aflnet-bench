@@ -125,7 +125,8 @@ def run(config, count, duration, output, target_name):
     launcher = runtime / "launch.py"
     shutil.copy2(Path(__file__).with_name("launch.py"), launcher)
     launcher.chmod(0o755)
-    write_json(runtime / "launch.json", {"commands": commands, "target": target_name})
+    write_json(runtime / "launch.json", {"commands": commands, "target": target_name,
+                                       "launch_interval_seconds": settings.get("launch_interval_seconds", 0)})
     # Probe only a disposable network namespace, never the host namespace.
     subprocess.run(["unshare", "--net", "ip", "link", "set", "lo", "up"], check=True, timeout=10)
     base_env = os.environ.copy()

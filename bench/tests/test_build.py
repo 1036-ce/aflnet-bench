@@ -62,6 +62,16 @@ class ConfigTests(unittest.TestCase):
             document["bench"]["instances"] = count
             self.assertEqual(config.validate(document)["bench"]["instances"], count)
 
+    def test_launch_interval_is_optional_and_must_be_finite_nonnegative(self):
+        config.validate(self.value)
+        for interval in (0, 0.15, 1):
+            self.value["bench"]["launch_interval_seconds"] = interval
+            config.validate(self.value)
+        for interval in (-0.1, True, "0.15", None, float("nan"), float("inf")):
+            self.value["bench"]["launch_interval_seconds"] = interval
+            with self.subTest(interval=interval), self.assertRaisesRegex(config.ConfigError, "launch_interval_seconds"):
+                config.validate(self.value)
+
     def test_tag_validation_precedes_docker_mutation(self):
         self.assertEqual(config.image_name("live555", "latest"), "aflnet-live555:latest")
         for tag in ("../other", "bad:tag", "--force", "a b"):

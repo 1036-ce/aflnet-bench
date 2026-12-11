@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import time
 
 
 def main():
@@ -29,6 +30,13 @@ def main():
             slot = len(records)
             if slot >= len(config["commands"]):
                 raise RuntimeError("Launcher started more fuzzers than requested")
+        # Keep the lock while waiting: launchers can arrive in any slot order.
+        # Space the next namespace/sidecar setup from the previous command handoff.
+        interval = config.get("launch_interval_seconds", 0)
+        if records and interval:
+            deadline = max(record["launched_at_monotonic"] for record in records) + interval
+            while (remaining := deadline - time.monotonic()) > 0:
+                time.sleep(remaining)
         libc = ctypes.CDLL(None, use_errno=True)
         adapted = config.get("target", "live555") != "live555"
         flags = 0x40000000 | (0x00020000 if adapted else 0)  # NEWNET, optionally NEWNS; retain IPC.
@@ -51,6 +59,7 @@ def main():
             sidecars = start_sidecars(config["target"], "fuzz")
         command = config["commands"][slot]
         records.append({"slot": slot, "pid": os.getpid(), "command": command,
+                        "launched_at_monotonic": time.monotonic(),
                         "network_namespace": os.readlink("/proc/self/ns/net"),
                         "mount_namespace": os.readlink("/proc/self/ns/mnt"),
                         "sidecar_pids": [process.pid for process in sidecars]})

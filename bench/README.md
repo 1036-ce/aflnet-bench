@@ -50,6 +50,10 @@ python3 aflnet_bench.py bench all 60 --tag candidate --instances 3
 
 ## 实例模式与隔离
 
+`[bench].launch_interval_seconds` 控制实例错峰启动间隔（秒，非负数，省略或设为 `0` 表示不额外等待）。forked-daapd 当前配置为 `5`：前一实例完成准备并交接命令后，下一实例至少等待该间隔才开始命名空间和 sidecar 初始化，以减轻同步冷启动峰值。首个实例不等待，单实例运行不增加延迟。
+
+间隔计入启动阶段，不扣减全部实例就绪后的实验时长。`startup_timeout_seconds` 需要覆盖至少 `(instances - 1) × launch_interval_seconds` 的等待，以及实例准备和校准时间；例如 64 实例、5 秒间隔仅等待就需 315 秒，超过当前 180 秒启动超时。错峰不改变目标的连接等待或执行超时，也不保证消除高负载下的启动失败。配置与 launcher 位于镜像内，修改后需重建对应镜像。
+
 - 默认 `instances = 3`，支持 `--instances 1..128`：
   - `instances == 1`：启动单个 `afl-fuzz`（自动附加 `-o <runtime>/out -d`），队列来自 `out/replayable-queue/*`。
   - `instances >= 2`：并行启动 `N` 个 `afl-fuzz`（共享 `-o <runtime>/out`，slot 0 使用 `-M fuzzer0`，slot `1..N-1` 使用 `-S fuzzer<slot>`，遵循 AFLNet 中 `-d` 与 `-M`/`-S` 互斥的约束），队列取全部 `out/fuzzer*/replayable-queue/*` 的 SHA256 去重并集。

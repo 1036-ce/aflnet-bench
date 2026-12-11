@@ -44,10 +44,10 @@ def positive(value, field, integer=False):
         raise ConfigError(f"{field} must be an integer")
 
 
-def exact_keys(table, required, name):
+def exact_keys(table, required, name, optional=()):
     if not isinstance(table, dict):
         raise ConfigError(f"{name} must be a TOML table")
-    missing, extra = required - table.keys(), table.keys() - required
+    missing, extra = required - table.keys(), table.keys() - required - set(optional)
     if missing or extra:
         raise ConfigError(f"{name}: missing keys {sorted(missing)}, unknown keys {sorted(extra)}")
 
@@ -57,7 +57,11 @@ def validate(config):
     bench = config["bench"]
     exact_keys(bench, {"desc", "instances", "afl_fuzz_args", "target", "target_args",
                        "workdir", "env", "startup_timeout_seconds", "shutdown_timeout_seconds",
-                       "stalled_timeout_seconds", "coverage"}, "bench")
+                       "stalled_timeout_seconds", "coverage"}, "bench", {"launch_interval_seconds"})
+    interval = bench.get("launch_interval_seconds", 0)
+    if (isinstance(interval, bool) or not isinstance(interval, (int, float)) or
+            not math.isfinite(interval) or interval < 0):
+        raise ConfigError("bench.launch_interval_seconds must be finite and nonnegative")
     positive(bench["instances"], "bench.instances", integer=True)
     if not 1 <= bench["instances"] <= 128:
         raise ConfigError("bench.instances must be between 1 and 128")

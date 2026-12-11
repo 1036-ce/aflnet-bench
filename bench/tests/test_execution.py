@@ -108,7 +108,7 @@ class FuzzProgressTests(unittest.TestCase):
                 (target / "assets").mkdir(parents=True)
                 (target / "corpus").mkdir()
                 value = copy.deepcopy(config.load("live555"))
-                value["bench"].update(workdir="{run_dir}", instances=count)
+                value["bench"].update(workdir="{run_dir}", instances=count, launch_interval_seconds=0.15)
                 processes = [mock.Mock(pid=1337000 + slot) for slot in range(count)]
                 for process in processes:
                     process.poll.return_value = None
@@ -139,6 +139,7 @@ class FuzzProgressTests(unittest.TestCase):
                 self.assertEqual(snapshots, [{"phase": "startup", "started_instances": n, "instances": count}
                                              for n in range(count + 1)])
                 self.assertEqual(result["reason"], "fixture ended during startup")
+                self.assertEqual(json.loads((root / "runtime/launch.json").read_text())["launch_interval_seconds"], 0.15)
 
 
 class ReplayTests(unittest.TestCase):
