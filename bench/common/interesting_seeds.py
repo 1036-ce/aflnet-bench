@@ -658,6 +658,7 @@ class Selection:
     def run(self):
         self.initialize()
         code = 1
+        progress_shown = False
         try:
             self.backend.recover(self.context, self.analysis, self.fingerprint)
             self.state.pop("cleanup_error", None)
@@ -704,7 +705,9 @@ class Selection:
                 if snapshot is not None:
                     snapshot.unlink(missing_ok=True)
                 report = self.report()
-                print(f"[dedup] {index + 1}/{len(self.seeds)}; selected: {report['selected']}; output: {report['output_total']}", flush=True)
+                progress_shown = True
+                print(f"\r[dedup] {index + 1}/{len(self.seeds)}; selected: {report['selected']}; output: {report['output_total']}",
+                      end="", flush=True)
             report = self.report()
             code = 1 if report["primary_failures"] or report["calibration_failures"] or not report["baseline_complete"] else 0
             self.state["status"] = "COMPLETE_WITH_ERRORS" if code else "COMPLETE"
@@ -718,6 +721,8 @@ class Selection:
         except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
             self.state.update(status="INCOMPLETE", reason=str(error))
         finally:
+            if progress_shown:
+                print(flush=True)
             try:
                 self.backend.close()
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
