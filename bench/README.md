@@ -48,6 +48,18 @@ python3 aflnet_bench.py bench all 60 --tag candidate --instances 3
 | tinydtls | DTLS/TinyDTLS | UDP DTLS12/20220 | 握手语料 |
 | kamailio | SIP/Kamailio | UDP SIP/5060 | pjsua/5068、CLI/34254、音频 |
 
+## 合并实例状态图
+
+```bash
+python3 aflnet_bench.py union-ipsm <spec>/<proto>
+```
+
+命令离线读取单实例的 `runtime/out/ipsm.dot` 或多实例的 `runtime/out/fuzzerN/ipsm.dot`，无需 Docker、Graphviz 或回放。按带符号的数字 ID 合并节点，按有向端点对合并边，保留自环和图中已有的初始状态 0。节点与边各自采用蓝色优先规则，只要任一实例在初始阶段记录过就标蓝，其余标红。联合图中的连续路径可能跨越多个实例。
+
+实例数优先取自 `request.json`，其次取自 `result.json`。仅有图目录时根据布局和最大实例编号推断，此时无法识别末尾缺失的实例。只支持 AFLNet 输出的数字节点、红蓝属性和有向边格式。
+
+命令按数字排序并原子替换 `<spec>/<proto>/union_ipsm.dot`，打印有效实例数、节点数和边数。全部图有效返回 0。缺失或损坏时列出相应路径，合并有效图并返回 1。没有有效图时返回 1 并保留已有输出。元数据或输出错误返回 2。
+
 ## 实例模式与隔离
 
 `[bench].launch_interval_seconds` 控制实例错峰启动间隔（秒，非负数，省略或设为 `0` 表示不额外等待）。forked-daapd 当前配置为 `5`：前一实例完成准备并交接命令后，下一实例至少等待该间隔才开始命名空间和 sidecar 初始化，以减轻同步冷启动峰值。首个实例不等待，单实例运行不增加延迟。

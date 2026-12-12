@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Build target images, run AFLNet with gcov replay, and deduplicate recorded seeds."""
+"""Build target images, run AFLNet benchmarks, deduplicate seeds and merge state graphs."""
 
 import argparse
 from concurrent.futures import as_completed, ThreadPoolExecutor, wait
 import json
 import math
+from pathlib import Path
 import sys
 import threading
 
@@ -114,6 +115,8 @@ def main(argv=None):
     bench.add_argument("--tag", default="latest")
     bench.add_argument("--instances", type=int)
     bench.add_argument("--output")
+    union = tasks.add_parser("union-ipsm", help="Merge recorded instance state graphs into union_ipsm.dot")
+    union.add_argument("directory", help="Experiment directory containing runtime/out")
     seeds = tasks.add_parser("dedup", help="Select seeds with AFLNet admission and calibration rules from a completed run")
     seeds.add_argument("directory", help="Directory containing request.json, result.json and catalog; any name or location")
     seeds.add_argument("--resume", action="store_true", help="Continue unfinished observations from a compatible checkpoint")
@@ -121,6 +124,9 @@ def main(argv=None):
     seeds.add_argument("--tag", default="latest", help="Local aflnet-<target> image tag used if the original image is missing (default: latest)")
     args = parser.parse_args(argv)
     try:
+        if args.task == "union-ipsm":
+            from bench.common.union_ipsm import run as merge_graphs
+            return merge_graphs(Path(args.directory))
         if args.task == "dedup":
             return dedup(args.directory, args.resume, args.output, args.tag)
         if args.task == "rebuild" and args.jobs is not None:
