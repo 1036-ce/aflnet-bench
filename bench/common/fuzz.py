@@ -33,7 +33,7 @@ def build_commands(settings, runtime, count, tools=TOOLS):
     commands = []
     for slot in range(count):
         variables = {"input_dir": f"input{slot}", "run_dir": str(runtime)}
-        sync_args = ["-d"] if count == 1 else (["-M", "fuzzer0"] if slot == 0 else ["-S", f"fuzzer{slot}"])
+        sync_args = ["-d"] if count == 1 else ["-S", f"fuzzer{slot}"]
         commands.append([
             str(tools / "afl-fuzz"),
             *(value.format(**variables) for value in settings["afl_fuzz_args"]),

@@ -68,7 +68,7 @@ python3 aflnet_bench.py union-ipsm <spec>/<proto>
 
 - 默认 `instances = 3`，支持 `--instances 1..128`：
   - `instances == 1`：启动单个 `afl-fuzz`（自动附加 `-o <runtime>/out -d`），队列来自 `out/replayable-queue/*`。
-  - `instances >= 2`：并行启动 `N` 个 `afl-fuzz`（共享 `-o <runtime>/out`，slot 0 使用 `-M fuzzer0`，slot `1..N-1` 使用 `-S fuzzer<slot>`，遵循 AFLNet 中 `-d` 与 `-M`/`-S` 互斥的约束），队列取全部 `out/fuzzer*/replayable-queue/*` 的 SHA256 去重并集。
+  - `instances >= 2`：并行启动 `N` 个 `afl-fuzz`（共享 `-o <runtime>/out`，全部实例 `0..N-1` 均使用 `-S fuzzer<slot>` 跳过确定性变异并双向同步队列，遵循 AFLNet 中 `-d` 与 `-S` 互斥的约束），队列取全部 `out/fuzzer*/replayable-queue/*` 的 SHA256 去重并集。
 - 每个真实 `afl-fuzz` 实例均运行在独立的网络命名空间（非 `live555` 目标同时创建独立挂载命名空间，将实例私有状态绑定至 `/opt/aflnet-state` 并隔离 `/run`、`/tmp`）。
 
 ## 单元测试
@@ -87,12 +87,13 @@ AFLNET_TEST_DOCKER_CONTEXT=1 python3 -m unittest bench.tests.test_docker_context
 
 ## AFLNet 离线选种
 
-命令接受完整实验内容目录及三个可选参数：
+命令接受完整实验内容目录及可选参数：
 
 ```bash
-python3 aflnet_bench.py dedup <directory> [--resume] [--output DIR] [--tag TAG]
+python3 aflnet_bench.py dedup <directory> [--resume] [--output DIR] [--tag TAG] [--workers N]
 
 python3 aflnet_bench.py dedup target/bench/live555/<run-id>
+python3 aflnet_bench.py dedup target/bench/live555/<run-id> --workers 8
 python3 aflnet_bench.py dedup target/bench/live555/<run-id> --resume
 # 目录可以是任意名称、任意位置的完整实验副本，支持文件硬链接
 python3 aflnet_bench.py dedup /data/copied-experiment --output target/selection/live555

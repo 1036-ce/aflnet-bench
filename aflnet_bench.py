@@ -83,9 +83,11 @@ def rebuild_all(targets, tag, jobs, output):
         row["status"] == "BLOCKED" for row in rows.values()) else 0
 
 
-def dedup(directory, resume=False, output=None, tag="latest"):
+def dedup(directory, resume=False, output=None, tag="latest", workers=1):
     try:
-        code = interesting_seeds.run(directory, resume=resume, output_root=output, tag=tag)
+        if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
+            raise interesting_seeds.SelectionBlocked("--workers must be a positive integer")
+        code = interesting_seeds.run(directory, resume=resume, output_root=output, tag=tag, workers=workers)
         print(f"[dedup] exit: {code}", flush=True)
         return code
     except interesting_seeds.SelectionBlocked as error:
@@ -122,13 +124,14 @@ def main(argv=None):
     seeds.add_argument("--resume", action="store_true", help="Continue unfinished observations from a compatible checkpoint")
     seeds.add_argument("--output", help="Output root for selected seeds and analysis (default: <directory>/catalog)")
     seeds.add_argument("--tag", default="latest", help="Local aflnet-<target> image tag used if the original image is missing (default: latest)")
+    seeds.add_argument("--workers", type=int, default=1, help="Number of parallel measurement workers for dedup (default: 1)")
     args = parser.parse_args(argv)
     try:
         if args.task == "union-ipsm":
             from bench.common.union_ipsm import run as merge_graphs
             return merge_graphs(Path(args.directory))
         if args.task == "dedup":
-            return dedup(args.directory, args.resume, args.output, args.tag)
+            return dedup(args.directory, args.resume, args.output, args.tag, args.workers)
         if args.task == "rebuild" and args.jobs is not None:
             if args.target != "all" or args.jobs <= 0:
                 raise ConfigError("--jobs must be positive and is only supported for rebuild all")

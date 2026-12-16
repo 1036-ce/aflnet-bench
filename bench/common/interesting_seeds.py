@@ -1,6 +1,7 @@
 """Offline AFLNet corpus selection, evidence journal, and immutable-image backend."""
 
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 import copy
 from datetime import datetime, timezone
 import fcntl
@@ -10,6 +11,7 @@ import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
+import queue
 import re
 import shutil
 import subprocess
@@ -25,6 +27,7 @@ from .state import write_json
 
 
 RULE_VERSION = 4
+SNAPSHOT_INTERVAL = 100
 MAX_SEED_BYTES = 16 * 1024 * 1024
 SHA = re.compile(r"[0-9a-f]{64}")
 SOURCE = re.compile(r"out/(?:fuzzer([0-9]+)/)?replayable-queue/id:([0-9]+)(?:,|$)")
@@ -225,13 +228,19 @@ def include_in_output(item, primary):
 
 
 class DockerBackend:
-    def __init__(self):
+    def __init__(self, workers=1):
         # Enables command()'s process-group cleanup on interruption.
+        self.workers = workers
         self.cancelled = threading.Event()
         self.container = None
         self.log = None
         self.context = self.analysis = self.fingerprint = None
         self.generation = None
+        self._state_lock = threading.Lock()
+        self._pool = queue.Queue()
+        self._slots = {slot: {"container": None, "generation": None} for slot in range(workers)}
+        for slot in range(workers):
+            self._pool.put(slot)
 
     def execute(self, argv, capture=False, timeout=30, log=None):
         from .images import command
@@ -297,21 +306,15 @@ class DockerBackend:
     def owner(self):
         return signature({"run": str(self.context["run"]), "analysis": str(self.analysis), "fingerprint": self.fingerprint})
 
-    def recover(self, context, analysis, fingerprint):
-        self.context, self.analysis, self.fingerprint = context, analysis, fingerprint
-        self.log = (analysis / "docker.log").open("a")
-        lease = analysis / "container.json"
-        if lease.exists():
-            record = read_json(lease)
-            if record.get("owner") != self.owner() or not re.fullmatch(r"aflnet-seeds-[0-9a-f]{32}", record.get("name", "")):
-                raise SelectionBlocked("Container lease ownership mismatch")
-            self.container = record["name"]
-            self.remove_container()
-
-    def remove_container(self):
-        if not self.container:
+    def _write_lease(self):
+        if self.workers == 1:
+            if self.container:
+                write_json(self.analysis / "container.json", {"name": self.container, "owner": self.owner()})
             return
-        name = self.container
+        names = [info["container"] for info in self._slots.values() if info["container"]]
+        write_json(self.analysis / "container.json", {"names": names, "owner": self.owner()})
+
+    def _remove_named_container(self, name):
         found = self.execute(["docker", "ps", "-a", "--filter", f"name=^/{name}$", "--format", "{{.Names}}"], capture=True)
         if found.strip():
             details = json.loads(self.execute(["docker", "inspect", name], capture=True))[0]
@@ -323,22 +326,75 @@ class DockerBackend:
                     self.execute(["docker", "stop", "--signal=SIGINT", f"--timeout={int(grace)}", name], timeout=grace + 5)
             finally:
                 self.execute(["docker", "rm", "--force", name], timeout=20)
-        self.container = None
 
-    def start(self):
+    def recover(self, context, analysis, fingerprint):
+        self.context, self.analysis, self.fingerprint = context, analysis, fingerprint
+        self.log = (analysis / "docker.log").open("a")
+        lease = analysis / "container.json"
+        if lease.exists():
+            record = read_json(lease)
+            if record.get("owner") != self.owner():
+                raise SelectionBlocked("Container lease ownership mismatch")
+            names = record.get("names")
+            if names is None:
+                single = record.get("name", "")
+                names = [single] if single else []
+            if not isinstance(names, list) or any(not isinstance(n, str) or not re.fullmatch(r"aflnet-seeds-[0-9a-f]{32}", n) for n in names):
+                raise SelectionBlocked("Container lease ownership mismatch")
+            for name in names:
+                self._remove_named_container(name)
+
+    def remove_container(self, slot=None):
+        if slot is None:
+            if not self.container:
+                return
+            name = self.container
+            self._remove_named_container(name)
+            self.container = None
+            return
+        with self._state_lock:
+            name = self._slots[slot]["container"]
+        if not name:
+            return
+        try:
+            self._remove_named_container(name)
+        finally:
+            with self._state_lock:
+                self._slots[slot]["container"] = None
+                self._slots[slot]["generation"] = None
+                self._write_lease()
+
+    def _control_dir(self, slot=None):
+        base = self.analysis / "control"
+        base.mkdir(exist_ok=True)
+        if slot is None:
+            return base
+        worker_dir = base / f"worker-{slot}"
+        worker_dir.mkdir(exist_ok=True)
+        return worker_dir
+
+    def start(self, slot=None):
         context, analysis = self.context, self.analysis
-        self.generation = uuid.uuid4().hex
-        control = analysis / "control"
-        control.mkdir(exist_ok=True)
+        generation = uuid.uuid4().hex
+        control = self._control_dir(slot)
         worker_config = {key: context[key] for key in ("target", "config", "capabilities", "server_delay_seconds", "terminate_child", "client_source_port", "replay_args")}
-        worker_config.update(fingerprint=self.fingerprint, generation=self.generation, uid=os.getuid(), gid=os.getgid())
+        worker_config.update(fingerprint=self.fingerprint, generation=generation, uid=os.getuid(), gid=os.getgid())
         write_json(control / "config.json", worker_config)
         name = "aflnet-seeds-" + uuid.uuid4().hex
-        write_json(analysis / "container.json", {"name": name, "owner": self.owner()})
-        self.container = name
+        if slot is None:
+            self.generation = generation
+            self.container = name
+            self._write_lease()
+        else:
+            with self._state_lock:
+                self._slots[slot]["generation"] = generation
+                self._slots[slot]["container"] = name
+                self._write_lease()
         argv = ["docker", "create", "--name", name, "--label", f"org.aflnet.seed-selection-owner={self.owner()}",
                 "--pull=never", "--init", "--network=none", "--cap-add=SYS_ADMIN", "--cap-add=NET_ADMIN",
                 "--stop-signal=SIGINT", *self.mounts(), "--mount", f"type=bind,src={analysis},dst=/work"]
+        if slot is not None:
+            argv += ["--mount", f"type=bind,src={control},dst=/work/control"]
         argv += ["--security-opt", "apparmor=unconfined"]
         argv += [context["image_id"], "python3", "/opt/seed-tool/seed_worker.py", "/work/control/config.json"]
         try:
@@ -349,41 +405,48 @@ class DockerBackend:
                 ready = control / "ready.json"
                 if ready.exists():
                     state = read_json(ready)
-                    if state.get("generation") == self.generation:
+                    if state.get("generation") == generation:
                         if state["status"] != "ready":
                             raise BackendUnavailable(state.get("reason", "Worker startup failed"))
                         return
                 time.sleep(.05)
             raise BackendUnavailable("Worker startup deadline exceeded; see control/compile.log and docker.log")
         except (OSError, RuntimeError, subprocess.SubprocessError) as error:
-            self.remove_container()
+            self.remove_container() if slot is None else self.remove_container(slot)
             raise BackendUnavailable(str(error)) from error
 
-    def measure(self, context, item, role, analysis, fingerprint):
+    def _measure_in_slot(self, context, item, role, analysis, fingerprint, slot=None):
         evidence = analysis / "evidence" / item["id"] / role
         measurement_path = evidence / "measurement.json"
-        if self.container is None:
-            self.start()
-        job = {"generation": self.generation, "job_id": uuid.uuid4().hex, "fingerprint": fingerprint,
+        control = self._control_dir(slot)
+        if slot is None:
+            if self.container is None:
+                self.start()
+            container_name, generation = self.container, self.generation
+        else:
+            if self._slots[slot]["container"] is None:
+                self.start(slot)
+            container_name, generation = self._slots[slot]["container"], self._slots[slot]["generation"]
+        job = {"generation": generation, "job_id": uuid.uuid4().hex, "fingerprint": fingerprint,
                "seed_id": item["id"], "sha256": item["sha256"], "role": role,
                "timeout": context["timeout"]}
-        write_json(analysis / "control/request.json", job)
+        write_json(control / "request.json", job)
         bench = context["config"]["bench"]
         deadline = time.monotonic() + bench["startup_timeout_seconds"] + context["timeout"] + 2 * bench["shutdown_timeout_seconds"] + 60
         next_inspect = time.monotonic() + 2
         while time.monotonic() < deadline:
-            reply = analysis / "control/response.json"
+            reply = control / "response.json"
             if reply.exists():
                 value = read_json(reply)
                 if value.get("job_id") == job["job_id"]:
                     result = value["measurement"]
                     if not result.get("cleanup_complete"):
-                        self.remove_container()
+                        self.remove_container() if slot is None else self.remove_container(slot)
                     return result
             if time.monotonic() >= next_inspect:
-                running = self.execute(["docker", "inspect", "--format", "{{.State.Running}}", self.container], capture=True)
+                running = self.execute(["docker", "inspect", "--format", "{{.State.Running}}", container_name], capture=True)
                 if running.strip() != "true":
-                    self.remove_container()
+                    self.remove_container() if slot is None else self.remove_container(slot)
                     if measurement_path.exists():
                         value = read_json(measurement_path)
                         if value.get("complete") and value.get("fingerprint") == fingerprint:
@@ -392,13 +455,33 @@ class DockerBackend:
                             "feedback_valid": False, "cleanup_complete": False, "bitmap": None, "complete": True}
                 next_inspect = time.monotonic() + 2
             time.sleep(.02)
-        self.remove_container()
+        self.remove_container() if slot is None else self.remove_container(slot)
         return {"kind": "infrastructure_error", "reason": "Worker request deadline exceeded", "feedback_valid": False,
                 "cleanup_complete": False, "bitmap": None, "complete": True}
 
-    def close(self):
+    def measure(self, context, item, role, analysis, fingerprint):
+        if self.workers == 1:
+            return self._measure_in_slot(context, item, role, analysis, fingerprint, slot=None)
+        slot = self._pool.get()
         try:
-            self.remove_container()
+            return self._measure_in_slot(context, item, role, analysis, fingerprint, slot=slot)
+        finally:
+            self._pool.put(slot)
+
+    def close(self):
+        first_error = None
+        try:
+            if self.workers == 1:
+                self.remove_container()
+            else:
+                for slot in range(self.workers):
+                    try:
+                        self.remove_container(slot)
+                    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                        if first_error is None:
+                            first_error = error
+                if first_error is not None:
+                    raise first_error
         finally:
             if self.log:
                 self.log.close()
@@ -407,8 +490,8 @@ class DockerBackend:
 class Selection:
     """Journal the same queue admission and calibration transitions as AFLNet."""
 
-    def __init__(self, context, seeds, backend, resume=False):
-        self.context, self.seeds, self.backend, self.resume = context, seeds, backend, resume
+    def __init__(self, context, seeds, backend, resume=False, workers=1):
+        self.context, self.seeds, self.backend, self.resume, self.workers = context, seeds, backend, resume, workers
         root = context["output_root"]
         self.analysis, self.output = root / "interesting_seed_analysis", root / "unique_interesting_seed"
         self.fingerprint = signature(identity(context, seeds))
@@ -492,6 +575,21 @@ class Selection:
                 rows = state["rows"]
                 if not isinstance(rows, list) or len(rows) > len(self.seeds):
                     raise ValueError("Invalid checkpoint rows")
+                journal = self.analysis / "checkpoint.jsonl"
+                if journal.exists():
+                    if journal.is_symlink():
+                        raise ValueError("Checkpoint journal must not be a symlink")
+                    for raw_line in journal.read_text().splitlines():
+                        if not raw_line.strip():
+                            continue
+                        entry = json.loads(raw_line)
+                        idx, entry_row = entry["index"], entry["row"]
+                        if not isinstance(idx, int) or idx < 0 or idx > len(rows) or idx >= len(self.seeds):
+                            raise ValueError("Invalid checkpoint journal index")
+                        if idx == len(rows):
+                            rows.append(entry_row)
+                        else:
+                            rows[idx] = entry_row
                 virgin, variable, engine = bytearray(self.virgin), bytearray(self.var_bytes), None
                 for index, row in enumerate(rows):
                     item = self.seeds[index]
@@ -595,13 +693,19 @@ class Selection:
         write_json(path, value)
         return value
 
+    def append_journal(self, index, row):
+        journal = self.analysis / "checkpoint.jsonl"
+        with journal.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps({"index": index, "row": row}, separators=(",", ":")) + "\n")
+            stream.flush()
+
     def save(self):
-        # Calibration multiplies observation counts. Keep every transition
-        # atomic without formatting and rewriting the full human report too.
+        # Compact full state into checkpoint.json and clear the incremental journal.
         destination = self.analysis / "checkpoint.json"
         temporary = destination.with_suffix(".json.tmp")
         temporary.write_text(json.dumps(self.state, separators=(",", ":")) + "\n")
         temporary.replace(destination)
+        (self.analysis / "checkpoint.jsonl").unlink(missing_ok=True)
 
     def report(self):
         rows = self.state["rows"]
@@ -659,9 +763,35 @@ class Selection:
         self.initialize()
         code = 1
         progress_shown = False
+        pool = ThreadPoolExecutor(max_workers=self.workers) if self.workers > 1 else None
+        prefetch = {}
+        next_submit = 0
+        current_snapshot = None
+
+        def fill_prefetch(current_index):
+            nonlocal next_submit
+            if pool is None:
+                return
+            if next_submit < current_index:
+                next_submit = current_index
+            while len(prefetch) < self.workers and next_submit < len(self.seeds):
+                candidate = self.seeds[next_submit]
+                if candidate["initial"]:
+                    break
+                cand_error, cand_snapshot = None, None
+                try:
+                    cand_snapshot = self.snapshot(candidate)
+                except (OSError, ValueError) as error:
+                    cand_error = str(error)
+                future = pool.submit(self.measure, candidate, "primary", cand_error)
+                prefetch[next_submit] = (future, cand_snapshot, cand_error)
+                next_submit += 1
+
         try:
             self.backend.recover(self.context, self.analysis, self.fingerprint)
             self.state.pop("cleanup_error", None)
+            selected_count = sum(1 for r in self.state["rows"] if r["primary"] and r["primary"]["decision"] == "selected")
+            output_total = sum(1 for r in self.state["rows"] if r["output_included"])
             while True:
                 rows = self.state["rows"]
                 # Check even a resumed, already-completed initial calibration.
@@ -676,13 +806,22 @@ class Selection:
                 if index == len(self.seeds):
                     break
                 item = self.seeds[index]
-                input_error, snapshot = None, None
-                try:
-                    snapshot = self.snapshot(item)
-                except (OSError, ValueError) as error:
-                    input_error = str(error)
+                if index == len(rows) and not item["initial"]:
+                    fill_prefetch(index)
+                if index in prefetch:
+                    future, snapshot, input_error = prefetch.pop(index)
+                    current_snapshot = snapshot
+                    measurement = future.result()
+                    fill_prefetch(index + 1)
+                else:
+                    input_error, snapshot = None, None
+                    try:
+                        snapshot = self.snapshot(item)
+                    except (OSError, ValueError) as error:
+                        input_error = str(error)
+                    current_snapshot = snapshot
+                    measurement = None if (item["initial"] or index < len(rows)) else self.measure(item, "primary", input_error)
                 if index == len(rows):
-                    measurement = None if item["initial"] else self.measure(item, "primary", input_error)
                     virgin = bytearray(self.virgin)
                     row, engine = self.begin_row(item, measurement, virgin)
                     if row["output_included"]:
@@ -691,7 +830,11 @@ class Selection:
                         self.copy_selected(item, snapshot)
                     updated = {**self.state, "rows": [*rows, row]}
                     self.state, self.virgin, self.active_calibration = updated, virgin, engine
-                    self.save()
+                    self.append_journal(index, row)
+                    if row["primary"] and row["primary"]["decision"] == "selected":
+                        selected_count += 1
+                    if row["output_included"]:
+                        output_total += 1
                 while not self.state["rows"][index]["complete"]:
                     engine = copy.deepcopy(self.active_calibration)
                     row = copy.deepcopy(self.state["rows"][index])
@@ -701,12 +844,15 @@ class Selection:
                     self.advance_row(item, row, engine, value, virgin, variable)
                     updated = {**self.state, "rows": [*self.state["rows"][:index], row]}
                     self.state, self.virgin, self.var_bytes, self.active_calibration = updated, virgin, variable, engine
-                    self.save()
+                    self.append_journal(index, row)
                 if snapshot is not None:
                     snapshot.unlink(missing_ok=True)
-                report = self.report()
+                current_snapshot = None
+                if (index + 1) % SNAPSHOT_INTERVAL == 0:
+                    self.save()
+                    self.report()
                 progress_shown = True
-                print(f"\r[dedup] {index + 1}/{len(self.seeds)}; selected: {report['selected']}; output: {report['output_total']}",
+                print(f"\r[dedup] {index + 1}/{len(self.seeds)}; selected: {selected_count}; output: {output_total}",
                       end="", flush=True)
             report = self.report()
             code = 1 if report["primary_failures"] or report["calibration_failures"] or not report["baseline_complete"] else 0
@@ -721,6 +867,13 @@ class Selection:
         except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
             self.state.update(status="INCOMPLETE", reason=str(error))
         finally:
+            if pool is not None:
+                pool.shutdown(wait=True, cancel_futures=True)
+                for unused_future, leftover_snapshot, unused_error in prefetch.values():
+                    if leftover_snapshot is not None:
+                        leftover_snapshot.unlink(missing_ok=True)
+            if current_snapshot is not None:
+                current_snapshot.unlink(missing_ok=True)
             if progress_shown:
                 print(flush=True)
             try:
@@ -734,7 +887,9 @@ class Selection:
         return code
 
 
-def run(directory, resume=False, output_root=None, backend=None, tag="latest"):
+def run(directory, resume=False, output_root=None, backend=None, tag="latest", workers=1):
+    if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
+        raise SelectionBlocked("--workers must be a positive integer")
     context = load_context(directory, output_root, tag)
     try:
         seeds = scan_seeds(context)
@@ -750,9 +905,9 @@ def run(directory, resume=False, output_root=None, backend=None, tag="latest"):
         raise SelectionBlocked("Output already exists; use --resume or a new --output")
     if resume and not analysis.is_dir():
         raise SelectionBlocked("No analysis checkpoint to resume")
-    backend = DockerBackend() if backend is None else backend
+    backend = DockerBackend(workers=workers) if backend is None else backend
     context["capabilities"] = backend.preflight(context)
-    selection = Selection(context, seeds, backend, resume)
+    selection = Selection(context, seeds, backend, resume, workers=workers)
     try:
         context["output_root"].mkdir(parents=True, exist_ok=True)
         analysis.mkdir(exist_ok=resume)

@@ -12,6 +12,8 @@ import shutil
 import subprocess
 import struct
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -176,12 +178,12 @@ class DedupCommandTests(unittest.TestCase):
                     mock.patch.object(aflnet_bench, "load", side_effect=AssertionError("current config used")), \
                     mock.patch.object(aflnet_bench, "image_name", side_effect=AssertionError("tag used")):
                 self.assertEqual(self.invoke(["all", "--resume", "--output", "chosen-output"]), code)
-                run.assert_called_once_with("all", resume=True, output_root="chosen-output", tag="latest")
+                run.assert_called_once_with("all", resume=True, output_root="chosen-output", tag="latest", workers=1)
 
     def test_explicit_fallback_tag_is_forwarded(self):
         with mock.patch.object(select, "run", return_value=0) as run:
             self.assertEqual(self.invoke(["folder", "--tag", "zsq"]), 0)
-            run.assert_called_once_with("folder", resume=False, output_root=None, tag="zsq")
+            run.assert_called_once_with("folder", resume=False, output_root=None, tag="zsq", workers=1)
 
     def test_removed_options_and_missing_directory_are_parser_errors(self):
         for argv in ([], ["folder", "--timeout", "1"], ["folder", "--output-root", "out"],
@@ -474,13 +476,13 @@ class SelectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             f = Fixture(Path(temporary))
             backend = f.backend({"initial": [bitmap((0, 1)), bitmap((0, 2))], "candidate": [bitmap((0, 2))]})
-            original, interrupted = select.Selection.save, []
-            def interrupt(selection):
-                if selection.state["rows"] and selection.state["rows"][0]["calibration"]["attempts"] == 2 and not interrupted:
+            original, interrupted = select.Selection.append_journal, []
+            def interrupt(selection, index, row):
+                if index == 0 and row["calibration"]["attempts"] == 2 and not interrupted:
                     interrupted.append(True)
                     raise KeyboardInterrupt
-                return original(selection)
-            with mock.patch.object(select.Selection, "save", interrupt):
+                return original(selection, index, row)
+            with mock.patch.object(select.Selection, "append_journal", interrupt):
                 self.assertEqual(f.run(backend), 130)
             self.assertEqual(f.run(backend, resume=True), 0)
             self.assertEqual(len(backend.calls), 41)
@@ -806,3 +808,276 @@ class DockerOwnershipTests(unittest.TestCase):
                 if backend.log:
                     backend.log.close()
             self.assertFalse(any(argv[1] in {"stop", "rm"} for argv in calls))
+
+
+class ParallelSelectionTests(unittest.TestCase):
+    def test_cli_dedup_workers_parsing_and_validation(self):
+        with mock.patch.object(select, "run", return_value=0) as run_mock, \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(aflnet_bench.main(["dedup", "/tmp/run", "--workers", "4"]), 0)
+            run_mock.assert_called_once_with("/tmp/run", resume=False, output_root=None, tag="latest", workers=4)
+
+        with mock.patch.object(select, "run", return_value=0) as run_mock, \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(aflnet_bench.main(["dedup", "/tmp/run"]), 0)
+            run_mock.assert_called_once_with("/tmp/run", resume=False, output_root=None, tag="latest", workers=1)
+
+        for bad in ("0", "-2"):
+            with self.subTest(workers=bad), mock.patch.object(select, "run") as run_mock, \
+                    contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(aflnet_bench.main(["dedup", "/tmp/run", "--workers", bad]), 2)
+                run_mock.assert_not_called()
+
+    def test_parallel_primary_runs_concurrently_and_matches_serial_order(self):
+        records = [
+            ("init", True, 0, 0),
+            ("c1", False, 1, 0),
+            ("c2", False, 2, 0),
+            ("c3", False, 3, 0),
+        ]
+        feedback = {
+            "init": [bitmap((1, 1))],
+            "c1": [bitmap((2, 1))],
+            "c2": [bitmap((2, 1))],
+            "c3": [bitmap((3, 1))],
+        }
+        with tempfile.TemporaryDirectory() as serial_dir, tempfile.TemporaryDirectory() as parallel_dir:
+            serial_f = Fixture(Path(serial_dir), records=records)
+            self.assertEqual(serial_f.run(serial_f.backend(feedback), workers=1), 0)
+            serial_report = serial_f.report()
+            serial_files = sorted(p.name for p in (serial_f.root / "catalog/unique_interesting_seed").iterdir())
+
+            parallel_f = Fixture(Path(parallel_dir), records=records)
+            barrier = threading.Barrier(3, timeout=3)
+            c1_hash = parallel_f.hashes["c1"]
+            lock = threading.Lock()
+
+            class ConcurrentBackend(FakeBackend):
+                def measure(self, context, item, role, analysis, fingerprint):
+                    if role == "primary":
+                        barrier.wait()
+                        if item["sha256"] == c1_hash:
+                            time.sleep(0.05)
+                    with lock:
+                        return super().measure(context, item, role, analysis, fingerprint)
+
+            backend = ConcurrentBackend({parallel_f.hashes[name]: vals for name, vals in feedback.items()})
+            self.assertEqual(parallel_f.run(backend, workers=3), 0)
+            parallel_report = parallel_f.report()
+            parallel_files = sorted(p.name for p in (parallel_f.root / "catalog/unique_interesting_seed").iterdir())
+
+            self.assertEqual(parallel_files, serial_files)
+            self.assertEqual(parallel_report["virgin_sha256"], serial_report["virgin_sha256"])
+            self.assertEqual(parallel_report["var_bytes_sha256"], serial_report["var_bytes_sha256"])
+            self.assertEqual(
+                [(s["sha256"], (s["primary"] or {}).get("decision"), s["output_included"]) for s in parallel_report["seeds"]],
+                [(s["sha256"], (s["primary"] or {}).get("decision"), s["output_included"]) for s in serial_report["seeds"]],
+            )
+            self.assertEqual(parallel_report["selected"], 2)
+            self.assertEqual(parallel_report["output_total"], 3)
+
+    def test_parallel_failure_cleans_leftover_snapshots_and_resumes_cleanly(self):
+        records = [
+            ("init", True, 0, 0),
+            ("c1", False, 1, 0),
+            ("c2", False, 2, 0),
+            ("c3", False, 3, 0),
+        ]
+        with tempfile.TemporaryDirectory() as temporary:
+            f = Fixture(Path(temporary), records=records)
+            lock = threading.Lock()
+
+            class ThreadSafeBackend(FakeBackend):
+                def measure(self, context, item, role, analysis, fingerprint):
+                    with lock:
+                        return super().measure(context, item, role, analysis, fingerprint)
+
+            first_backend = ThreadSafeBackend({
+                f.hashes["init"]: [bitmap((1, 1))],
+                f.hashes["c1"]: [bitmap((2, 1))],
+                f.hashes["c2"]: [select.BackendUnavailable("worker crashed")],
+                f.hashes["c3"]: [bitmap((3, 1))],
+            })
+            self.assertEqual(f.run(first_backend, workers=3), 1)
+            self.assertEqual(first_backend.closed, 1)
+            first_report = f.report()
+            self.assertEqual(first_report["status"], "INCOMPLETE")
+            self.assertEqual(first_report["completed"], 2)  # init + c1
+            self.assertEqual(list((f.root / "catalog/interesting_seed_analysis/inputs").glob("*.raw")), [])
+
+            second_backend = ThreadSafeBackend({
+                f.hashes["init"]: [bitmap((1, 1))],
+                f.hashes["c1"]: [bitmap((2, 1))],
+                f.hashes["c2"]: [bitmap((2, 1))],
+                f.hashes["c3"]: [bitmap((3, 1))],
+            })
+            self.assertEqual(f.run(second_backend, resume=True, workers=3), 0)
+            resumed_report = f.report()
+            self.assertEqual(resumed_report["status"], "COMPLETE")
+            self.assertEqual(resumed_report["completed"], 4)
+            self.assertEqual(resumed_report["selected"], 2)
+            self.assertEqual(resumed_report["output_total"], 3)
+            # c3 primary was already cached during the first run and should not be re-measured.
+            self.assertNotIn((f.hashes["c3"], "primary"), second_backend.calls)
+
+    def test_docker_backend_multi_worker_isolates_controls_and_cleans_all_containers(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            f = Fixture(Path(temporary), records=[("init", True, 0, 0), ("c1", False, 1, 0), ("c2", False, 2, 0)])
+            context = select.load_context(f.root)
+            context["capabilities"] = {"map_size": 64}
+            context["timeout"] = 5.0
+            analysis = f.root / "catalog/interesting_seed_analysis"
+            analysis.mkdir(parents=True)
+            items = select.scan_seeds(context)
+            backend = select.DockerBackend(workers=2)
+            created, removed = [], []
+            mounts_by_container = {}
+            barrier = threading.Barrier(2, timeout=3)
+            lock = threading.Lock()
+
+            def execute(argv, **kwargs):
+                if argv[1] == "create":
+                    name = argv[argv.index("--name") + 1]
+                    control_mounts = [argv[i + 1] for i in range(len(argv) - 1)
+                                      if argv[i] == "--mount" and "dst=/work/control" in argv[i + 1]]
+                    with lock:
+                        created.append(name)
+                        mounts_by_container[name] = control_mounts
+                    return ""
+                if argv[1] == "start":
+                    name = argv[2]
+                    control_dir = Path(mounts_by_container[name][0].split("src=")[1].split(",")[0])
+                    cfg = select.read_json(control_dir / "config.json")
+                    select.write_json(control_dir / "ready.json", {"generation": cfg["generation"], "status": "ready"})
+
+                    def serve_one():
+                        req_path = control_dir / "request.json"
+                        while not req_path.exists():
+                            time.sleep(0.01)
+                        req = select.read_json(req_path)
+                        barrier.wait()
+                        select.write_json(control_dir / "response.json", {
+                            "job_id": req["job_id"],
+                            "measurement": {"kind": "normal", "feedback_valid": True, "cleanup_complete": True,
+                                            "complete": True, "bitmap": None},
+                        })
+
+                    threading.Thread(target=serve_one, daemon=True).start()
+                    return ""
+                if argv[1] == "ps":
+                    target = argv[argv.index("--filter") + 1].removeprefix("name=^/").removesuffix("$")
+                    with lock:
+                        return target if target in created and target not in removed else ""
+                if argv[1] == "inspect":
+                    return json.dumps([{"Image": context["image_id"], "Config": {"Labels": {
+                        "org.aflnet.seed-selection-owner": backend.owner()}}, "State": {"Running": False}}])
+                if argv[1] == "rm":
+                    with lock:
+                        removed.append(argv[-1])
+                    return ""
+                return ""
+
+            backend.recover(context, analysis, "fingerprint")
+            try:
+                with mock.patch.object(backend, "execute", execute):
+                    with select.ThreadPoolExecutor(max_workers=2) as pool:
+                        f1 = pool.submit(backend.measure, context, items[1], "primary", analysis, "fingerprint")
+                        f2 = pool.submit(backend.measure, context, items[2], "primary", analysis, "fingerprint")
+                        r1, r2 = f1.result(), f2.result()
+                    self.assertTrue(r1["complete"] and r2["complete"])
+                    self.assertEqual(len(created), 2)
+                    self.assertEqual(len({mounts_by_container[n][0] for n in created}), 2)
+                    lease = select.read_json(analysis / "container.json")
+                    self.assertEqual(set(lease["names"]), set(created))
+                    backend.close()
+            finally:
+                if backend.log:
+                    backend.log.close()
+            self.assertEqual(set(removed), set(created))
+
+            # Verify recover() cleans up all leaked multi-worker containers from container.json.
+            leaked = ["aflnet-seeds-" + "1" * 32, "aflnet-seeds-" + "2" * 32]
+            select.write_json(analysis / "container.json", {"names": leaked, "owner": backend.owner()})
+            recovered = []
+            backend2 = select.DockerBackend(workers=2)
+
+            def execute_recover(argv, **kwargs):
+                if argv[1] == "ps":
+                    target = argv[argv.index("--filter") + 1].removeprefix("name=^/").removesuffix("$")
+                    return target if target in leaked else ""
+                if argv[1] == "inspect":
+                    return json.dumps([{"Image": context["image_id"], "Config": {"Labels": {
+                        "org.aflnet.seed-selection-owner": backend2.owner()}}, "State": {"Running": False}}])
+                if argv[1] == "rm":
+                    recovered.append(argv[-1])
+                    return ""
+                return ""
+
+            try:
+                with mock.patch.object(backend2, "execute", execute_recover):
+                    backend2.recover(context, analysis, "fingerprint")
+            finally:
+                if backend2.log:
+                    backend2.log.close()
+            self.assertEqual(set(recovered), set(leaked))
+
+    def test_checkpoint_and_report_writes_do_not_rewrite_on_every_seed(self):
+        records = [("init", True, 0, 0)] + [(f"c{i}", False, i, 0) for i in range(1, 31)]
+        feedback = {"init": [bitmap((1, 1))]}
+        for i in range(1, 31):
+            feedback[f"c{i}"] = [bitmap((1, 1))]
+        with tempfile.TemporaryDirectory() as temporary:
+            f = Fixture(Path(temporary), records=records)
+            checkpoint_writes, report_writes = 0, 0
+            orig_save = select.Selection.save
+            orig_report = select.Selection.report
+
+            def count_save(self_obj):
+                nonlocal checkpoint_writes
+                checkpoint_writes += 1
+                return orig_save(self_obj)
+
+            def count_report(self_obj):
+                nonlocal report_writes
+                report_writes += 1
+                return orig_report(self_obj)
+
+            with mock.patch.object(select.Selection, "save", count_save), \
+                    mock.patch.object(select.Selection, "report", count_report):
+                self.assertEqual(f.run(f.backend(feedback)), 0)
+            self.assertLessEqual(checkpoint_writes, 4)
+            self.assertLessEqual(report_writes, 4)
+            final_report = f.report()
+            self.assertEqual(final_report["status"], "COMPLETE")
+            self.assertEqual(final_report["completed"], 31)
+            checkpoint = select.read_json(f.root / "catalog/interesting_seed_analysis/checkpoint.json")
+            self.assertEqual(len(checkpoint["rows"]), 31)
+
+    def test_resume_recovers_committed_rows_from_append_only_journal(self):
+        records = [("init", True, 0, 0), ("c1", False, 1, 0), ("c2", False, 2, 0)]
+        feedback = {"init": [bitmap((1, 1))], "c1": [bitmap((2, 1))], "c2": [bitmap((2, 1))]}
+        with tempfile.TemporaryDirectory() as temporary:
+            f = Fixture(Path(temporary), records=records)
+            self.assertEqual(f.run(f.backend(feedback)), 0)
+            analysis = f.root / "catalog/interesting_seed_analysis"
+            full_ckpt = select.read_json(analysis / "checkpoint.json")
+            # Simulate a hard crash after init and c1 were journaled to checkpoint.jsonl,
+            # before checkpoint.json was compacted.
+            stale_ckpt = {**full_ckpt, "status": "RUNNING", "rows": []}
+            select.write_json(analysis / "checkpoint.json", stale_ckpt)
+            journal_lines = [
+                json.dumps({"index": 0, "row": full_ckpt["rows"][0]}, separators=(",", ":")),
+                json.dumps({"index": 1, "row": full_ckpt["rows"][1]}, separators=(",", ":")),
+            ]
+            (analysis / "checkpoint.jsonl").write_text("\n".join(journal_lines) + "\n")
+            shutil.rmtree(analysis / "evidence" / full_ckpt["rows"][2]["id"])
+
+            resumed_backend = f.backend(feedback)
+            self.assertEqual(f.run(resumed_backend, resume=True), 0)
+            # init and c1 were recovered from checkpoint.jsonl; only c2 needed measurement.
+            self.assertEqual(resumed_backend.calls, [(f.hashes["c2"], "primary")])
+            resumed_report = f.report()
+            self.assertEqual(resumed_report["status"], "COMPLETE")
+            self.assertEqual(resumed_report["completed"], 3)
+            self.assertEqual(resumed_report["selected"], 1)  # c1 selected, c2 rejected against recovered virgin
+            self.assertEqual(len(select.read_json(analysis / "checkpoint.json")["rows"]), 3)

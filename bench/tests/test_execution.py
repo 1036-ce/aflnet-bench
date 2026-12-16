@@ -90,12 +90,10 @@ class CatalogTests(unittest.TestCase):
 
         multi = fuzz.build_commands(settings, runtime, 3)
         self.assertEqual(len(multi), 3)
-        self.assertNotIn("-d", multi[0])
-        self.assertEqual(multi[0][multi[0].index("-M") + 1], "fuzzer0")
-        self.assertEqual(multi[1][multi[1].index("-S") + 1], "fuzzer1")
-        self.assertEqual(multi[2][multi[2].index("-S") + 1], "fuzzer2")
-        for cmd in multi:
+        for slot, cmd in enumerate(multi):
             self.assertNotIn("-d", cmd)
+            self.assertNotIn("-M", cmd)
+            self.assertEqual(cmd[cmd.index("-S") + 1], f"fuzzer{slot}")
             self.assertEqual(cmd[cmd.index("-o") + 1], "/work/runtime/out")
 
 
