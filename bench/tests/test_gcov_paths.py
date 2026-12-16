@@ -77,7 +77,7 @@ class GcovPathTests(unittest.TestCase):
             self.assertEqual(result["status"], "PASS", result)
             self.assertEqual(result["gcov_merge_mode_functions"], "separate")
             self.assertEqual(collect.call_args_list, [
-                mock.call(source, root / "coverage/samples/000001.json", object_directory=None,
+                mock.call(source, root / "coverage/samples/000001.json", summary_only=True, object_directory=None,
                           merge_mode_functions="separate"),
                 mock.call(source, root / "coverage/coverage.json", html=True, object_directory=None,
                           merge_mode_functions="separate")])
@@ -102,8 +102,43 @@ class GcovPathTests(unittest.TestCase):
             self.assertEqual(result["status"], "PASS", result)
             self.assertEqual(result["gcov_object_directory"], str(workdir))
             self.assertEqual(collect.call_args_list, [
-                mock.call(source, root / "coverage/samples/000001.json", object_directory=workdir),
+                mock.call(source, root / "coverage/samples/000001.json", summary_only=True, object_directory=workdir),
                 mock.call(source, root / "coverage/coverage.json", html=True, object_directory=workdir)])
+
+    def test_summary_only_collect_uses_json_summary_and_cleans_temporary_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "source"
+            source.mkdir()
+            dest = root / "samples/000005.json"
+            dest.parent.mkdir()
+            seen = []
+
+            def fake_run(command, **kwargs):
+                seen.append(command)
+                dest.write_text(json.dumps({
+                    "line_covered": 10, "line_total": 40, "line_percent": 25.0,
+                    "branch_covered": 5, "branch_total": 20, "branch_percent": 25.0,
+                }))
+
+            with mock.patch.object(replay.subprocess, "run", side_effect=fake_run):
+                values = replay.collect(source, dest, summary_only=True)
+            self.assertIn("--json-summary", seen[0])
+            self.assertNotIn("--json", seen[0])
+            self.assertEqual(values, {
+                "lines_covered": 10, "lines_total": 40, "lines_percent": 25.0,
+                "branches_covered": 5, "branches_total": 20, "branches_percent": 25.0,
+            })
+            self.assertFalse(dest.exists())
+            self.assertFalse(dest.with_suffix(".log").exists())
+
+            def failing_run(command, **kwargs):
+                raise replay.subprocess.CalledProcessError(1, command)
+
+            with mock.patch.object(replay.subprocess, "run", side_effect=failing_run):
+                with self.assertRaises(replay.subprocess.CalledProcessError):
+                    replay.collect(source, dest, summary_only=True)
+            self.assertTrue(dest.with_suffix(".log").exists())
 
 
 if __name__ == "__main__":

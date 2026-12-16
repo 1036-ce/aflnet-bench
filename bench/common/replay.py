@@ -49,19 +49,25 @@ def response_codes(content):
 
 
 def counts(report):
-    lines = [line for file in report["files"] for line in file["lines"]]
-    branches = [branch for line in lines for branch in line.get("branches", [])]
-    result = {"lines_covered": sum(line["count"] > 0 for line in lines), "lines_total": len(lines),
-              "branches_covered": sum(branch["count"] > 0 for branch in branches), "branches_total": len(branches)}
+    if "line_covered" in report and "line_total" in report:
+        result = {"lines_covered": int(report["line_covered"]), "lines_total": int(report["line_total"]),
+                  "branches_covered": int(report.get("branch_covered", 0)),
+                  "branches_total": int(report.get("branch_total", 0))}
+    else:
+        lines = [line for file in report["files"] for line in file["lines"]]
+        branches = [branch for line in lines for branch in line.get("branches", [])]
+        result = {"lines_covered": sum(line["count"] > 0 for line in lines), "lines_total": len(lines),
+                  "branches_covered": sum(branch["count"] > 0 for branch in branches), "branches_total": len(branches)}
     for name in ("lines", "branches"):
         total = result[f"{name}_total"]
         result[f"{name}_percent"] = 100 * result[f"{name}_covered"] / total if total else 0
     return result
 
 
-def collect(source, destination, html=False, object_directory=None, merge_mode_functions=None):
+def collect(source, destination, html=False, object_directory=None, merge_mode_functions=None, summary_only=False):
+    flag = "--json-summary" if summary_only else "--json"
     command = [sys.executable, "-m", "bench.common.gcovr_compat", "--root", str(source), "--gcov-executable", "gcov-13",
-               "--json", str(destination)]
+               flag, str(destination)]
     if object_directory is not None:
         if not object_directory.is_dir():
             raise RuntimeError(f"gcov working directory is missing: {object_directory}")
@@ -70,9 +76,14 @@ def collect(source, destination, html=False, object_directory=None, merge_mode_f
         command += ["--merge-mode-functions", merge_mode_functions]
     if html:
         command += ["--html-details", str(destination.parent / "index.html")]
-    with destination.with_suffix(".log").open("w") as log:
+    log_path = destination.with_suffix(".log")
+    with log_path.open("w") as log:
         subprocess.run(command, cwd=source, stdout=log, stderr=log, check=True, timeout=120)
-    return counts(json.loads(destination.read_text()))
+    values = counts(json.loads(destination.read_text()))
+    if summary_only:
+        destination.unlink(missing_ok=True)
+        log_path.unlink(missing_ok=True)
+    return values
 
 
 def note_timeout(row, phase):
@@ -319,7 +330,7 @@ def run(config, manifest, output, target_name, target_root=Path("/opt/aflnet/ben
             result["samples"].append(row)
             write_json(output / "state.json", {"phase": "coverage", "replayed": number, "total": len(sequences)})
             if number % settings["sample_every"] == 0 or number == len(sequences):
-                values = collect(source, snapshots / f"{number:06d}.json", **collect_options)
+                values = collect(source, snapshots / f"{number:06d}.json", summary_only=True, **collect_options)
                 result["timeline"].append({"observed_seconds": max(0, entry["first_observed_seconds"]),
                                             "phase": entry["phase"], "replayed": number, **values})
                 write_json(directory / "result.json", result)
