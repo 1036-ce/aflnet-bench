@@ -2,6 +2,7 @@
 
 import csv
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -64,10 +65,38 @@ def counts(report):
     return result
 
 
+DEFAULT_MAX_TIMELINE_POINTS = 100
+
+
+def gcovr_jobs():
+    override = os.environ.get("AFLNET_GCOVR_JOBS")
+    if override is not None:
+        if not override.isdecimal() or int(override) < 1:
+            raise ValueError(f"AFLNET_GCOVR_JOBS must be a positive integer: {override!r}")
+        return int(override)
+    return min(16, os.cpu_count() or 1)
+
+
+def max_timeline_points():
+    override = os.environ.get("AFLNET_COVERAGE_MAX_POINTS")
+    if override is not None:
+        if not override.isdecimal() or int(override) < 1:
+            raise ValueError(f"AFLNET_COVERAGE_MAX_POINTS must be a positive integer: {override!r}")
+        return int(override)
+    return DEFAULT_MAX_TIMELINE_POINTS
+
+
+def effective_sample_every(configured_every, total_sequences):
+    limit = max_timeline_points()
+    if limit == 1:
+        return total_sequences + 1
+    return max(configured_every, math.ceil(total_sequences / limit))
+
+
 def collect(source, destination, html=False, object_directory=None, merge_mode_functions=None, summary_only=False):
     flag = "--json-summary" if summary_only else "--json"
     command = [sys.executable, "-m", "bench.common.gcovr_compat", "--root", str(source), "--gcov-executable", "gcov-13",
-               flag, str(destination)]
+               "-j", str(gcovr_jobs()), flag, str(destination)]
     if object_directory is not None:
         if not object_directory.is_dir():
             raise RuntimeError(f"gcov working directory is missing: {object_directory}")
@@ -323,18 +352,23 @@ def run(config, manifest, output, target_name, target_root=Path("/opt/aflnet/ben
         sequences = manifest["sequences"]
         if not sequences:
             raise RuntimeError("No structured queue sequences were collected")
+        step = effective_sample_every(settings["sample_every"], len(sequences))
+        result["effective_sample_every"] = step
         for number, entry in enumerate(sequences, 1):
             sample = output / "catalog/sequences" / f"{entry['sha256']}.raw"
             row = replay_one(settings, sample, runtime, logs, number, source)
             row.update(sha256=entry["sha256"], first_observed_seconds=entry["first_observed_seconds"], phase=entry["phase"])
             result["samples"].append(row)
             write_json(output / "state.json", {"phase": "coverage", "replayed": number, "total": len(sequences)})
-            if number % settings["sample_every"] == 0 or number == len(sequences):
+            if number % step == 0 and number < len(sequences):
                 values = collect(source, snapshots / f"{number:06d}.json", summary_only=True, **collect_options)
                 result["timeline"].append({"observed_seconds": max(0, entry["first_observed_seconds"]),
                                             "phase": entry["phase"], "replayed": number, **values})
                 write_json(directory / "result.json", result)
         result["final"] = collect(source, directory / "coverage.json", html=True, **collect_options)
+        last_entry = sequences[-1]
+        result["timeline"].append({"observed_seconds": max(0, last_entry["first_observed_seconds"]),
+                                    "phase": last_entry["phase"], "replayed": len(sequences), **result["final"]})
         with (directory / "coverage.csv").open("w", newline="") as stream:
             writer = csv.DictWriter(stream, fieldnames=list(result["timeline"][0]))
             writer.writeheader()
